@@ -1,0 +1,9 @@
+# Vídeos são pesados demais para o Git: ficam só no seu computador / Google Drive.
+*.mp4
+*.mov
+*.MOV
+*.MP4
+*.webm
+*.m4v
+*.wav
+*.mp3
