@@ -384,6 +384,77 @@ function ClientePublico() {
     });
   }, []);
 
+  // ------------------------------------------------------------------
+  // Desconto de 1ª visita (campanha de fim de ano / anúncios no Meta).
+  // Quem chega pelo anúncio vê um popup "Primeira vez na Kaizen?". Ao
+  // clicar, o app entra no "modo 1ª visita": todos os preços aparecem
+  // riscados com o valor com desconto ao lado, e no momento do agendamento
+  // o cartão fidelidade do cliente é criado (fidelidade_entrar), o que
+  // ativa o cupom de 1ª visita — quem grava o preço com desconto continua
+  // sendo o banco (trigger trg_zz_desconto_primeira_visita), então quem já
+  // é cliente não consegue o desconto só clicando no botão.
+  // O % vem de config_fidelidade (o mesmo do Cartão Fidelidade, padrão 40%).
+  // Link do anúncio com ?primeira=1 sempre abre o popup.
+  // ------------------------------------------------------------------
+  const CHAVE_PRIMEIRA_VISITA = 'kaizen_primeira_visita';
+  const CHAVE_POPUP_PRIMEIRA_VISITA = 'kaizen_popup_primeira_visita_visto';
+  const [pctPrimeiraVisita, setPctPrimeiraVisita] = useState(0);
+  const [primeiraVisita, setPrimeiraVisita] = useState(() => {
+    try { return localStorage.getItem('kaizen_primeira_visita') === '1'; } catch { return false; }
+  });
+  const [popupPrimeiraVisita, setPopupPrimeiraVisita] = useState(false);
+  useEffect(() => {
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from('config_fidelidade')
+          .select('ativo, desconto_primeira_visita_pct')
+          .eq('id', 1)
+          .maybeSingle();
+        const pct = data?.ativo ? Number(data.desconto_primeira_visita_pct) || 0 : 0;
+        setPctPrimeiraVisita(pct);
+        if (pct <= 0) return;
+        const params = new URLSearchParams(window.location.search);
+        const veioDoAnuncio = params.get('primeira') === '1' || !!params.get('utm_source');
+        let jaViuPopup = false;
+        let modoJaAtivo = false;
+        try {
+          jaViuPopup = sessionStorage.getItem(CHAVE_POPUP_PRIMEIRA_VISITA) === '1';
+          modoJaAtivo = localStorage.getItem(CHAVE_PRIMEIRA_VISITA) === '1';
+        } catch { /* storage indisponível */ }
+        const jaAgendouNesteAparelho = lerIdsAgendamentosLocais().length > 0;
+        if (veioDoAnuncio || (!jaViuPopup && !modoJaAtivo && !jaAgendouNesteAparelho)) {
+          setPopupPrimeiraVisita(true);
+        }
+      } catch {
+        setPctPrimeiraVisita(0);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const descontoPrimeiraVisitaAtivo = primeiraVisita && pctPrimeiraVisita > 0;
+  const precoPrimeiraVisita = (preco) => Math.max(0, Math.round(Number(preco || 0) * (100 - pctPrimeiraVisita) / 100));
+
+  const fecharPopupPrimeiraVisita = () => {
+    setPopupPrimeiraVisita(false);
+    try { sessionStorage.setItem(CHAVE_POPUP_PRIMEIRA_VISITA, '1'); } catch { /* ignora */ }
+  };
+  const ativarPrimeiraVisita = () => {
+    setPrimeiraVisita(true);
+    try { localStorage.setItem(CHAVE_PRIMEIRA_VISITA, '1'); } catch { /* ignora */ }
+    fecharPopupPrimeiraVisita();
+    setAbaAtiva('servicos');
+    setTimeout(() => {
+      const el = document.getElementById('kaizen-lista-servicos');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+  const desativarPrimeiraVisita = () => {
+    setPrimeiraVisita(false);
+    try { localStorage.removeItem(CHAVE_PRIMEIRA_VISITA); } catch { /* ignora */ }
+  };
+
   // Carrega os agendamentos feitos neste aparelho assim que o app abre, pra
   // já aparecerem prontos em "Meus Agendamentos" sem precisar buscar nada.
   useEffect(() => {
@@ -885,6 +956,15 @@ function ClientePublico() {
     return Math.max(0, preco);
   };
 
+  // Preço que o cliente VÊ. No modo 1ª visita mostra o valor com desconto;
+  // pro banco continua indo calcularPrecoFinal() (sem os 40%), porque é o
+  // trigger que confere se a pessoa tem direito e aplica o desconto.
+  const calcularPrecoExibido = () => {
+    const base = calcularPrecoFinal();
+    if (!descontoPrimeiraVisitaAtivo || !servicoSelecionadoInfo) return base;
+    return Math.min(base, precoPrimeiraVisita(servicoSelecionadoInfo.preco));
+  };
+
   const abrirAgendamentoParaServico = (servico) => {
     setDadosAgendamento({ ...dadosAgendamento, servico: servico.nome });
     setDiaHorarioSelecionado(null);
@@ -1153,6 +1233,19 @@ function ClientePublico() {
         observacoesCliente ? `Observação do cliente: ${observacoesCliente}` : null,
       ].filter(Boolean).join(' | ') || null;
 
+      // Modo 1ª visita: cria o cartão fidelidade (com o cupom de 1ª visita)
+      // antes do insert, pra o trigger do banco aplicar o desconto. Se a
+      // pessoa já foi atendida antes, o banco não gera cupom e a tela de
+      // confirmação mostra o valor real.
+      if (descontoPrimeiraVisitaAtivo) {
+        try {
+          await supabase.rpc('fidelidade_entrar', {
+            p_nome: (dadosAgendamento.nome || '').trim(),
+            p_telefone: telefoneCompleto,
+          });
+        } catch { /* segue: o banco decide o preço final */ }
+      }
+
       const { data: novoAgendamento, error } = await supabase
         .from('agendamentos')
         .insert([
@@ -1224,9 +1317,14 @@ function ClientePublico() {
         precoFinal: novoAgendamento?.preco_final ?? precoFinal,
         desconto: Math.max(0, servicoSelecionado.preco - (novoAgendamento?.preco_final ?? precoFinal)),
         descontoPrimeiraVisita: !!novoAgendamento?.desconto_primeira_visita,
+        primeiraVisitaNaoAplicada: descontoPrimeiraVisitaAtivo
+          && !novoAgendamento?.desconto_primeira_visita
+          && (novoAgendamento?.preco_final ?? precoFinal) > precoPrimeiraVisita(servicoSelecionado.preco),
         precoEspecialGrupo: novoAgendamento?.grupo_preco_id ? (precosEspeciais[servicoUUID]?.grupo || true) : null,
         promocaoNome: promoAplicada ? promoAplicada.nome : null
       });
+
+      if (novoAgendamento?.desconto_primeira_visita) desativarPrimeiraVisita();
 
       setPresencaConfirmada(false);
       setModalAberto(false);
@@ -1396,7 +1494,11 @@ function ClientePublico() {
               <p style={{ margin: 0 }}>📅 {t('conf_data')} <strong>{agendamentoConfirmado.data}</strong></p>
               <p style={{ margin: 0 }}>🕐 {t('conf_horario')} <strong>{agendamentoConfirmado.hora} - {agendamentoConfirmado.horaFim} ({agendamentoConfirmado.duracaoMinutos} min)</strong></p>
               <p style={{ margin: 0 }}>
-                💰 {t('conf_valor')} <strong>{formatarPreco(agendamentoConfirmado.precoFinal)}</strong>
+                💰 {t('conf_valor')}{' '}
+                {agendamentoConfirmado.desconto > 0 && (
+                  <span style={{ textDecoration: 'line-through', color: '#999', marginRight: '6px' }}>{formatarPreco(agendamentoConfirmado.precoOriginal)}</span>
+                )}
+                <strong style={agendamentoConfirmado.desconto > 0 ? { color: '#4ade80' } : undefined}>{formatarPreco(agendamentoConfirmado.precoFinal)}</strong>
                 {agendamentoConfirmado.desconto > 0 && (
                   <span style={{ color: '#4ade80' }}> {t('conf_desconto_aplicado', { valor: formatarPreco(agendamentoConfirmado.desconto) })}</span>
                 )}
@@ -1407,6 +1509,9 @@ function ClientePublico() {
             )}
             {agendamentoConfirmado.descontoPrimeiraVisita && (
               <p style={{ color: '#4ade80', fontSize: '13px', marginTop: '15px', fontWeight: 'bold' }}>🎟️ {t('conf_desconto_primeira_visita')}</p>
+            )}
+            {agendamentoConfirmado.primeiraVisitaNaoAplicada && (
+              <p style={{ color: '#fbbf24', fontSize: '13px', marginTop: '15px', lineHeight: 1.5 }}>ℹ️ {t('pv_conf_nao_aplicado')}</p>
             )}
             <p style={{ color: '#999', fontSize: '13px', marginTop: '15px' }}>
               ⭐ {t('conf_pontos_fidelidade')}{' '}
@@ -1592,7 +1697,63 @@ function ClientePublico() {
 
   return (
     <div style={{ background: '#1a1a1a', color: '#e8e8e8', minHeight: '100vh' }}>
-      {promocaoPopup && (
+      {popupPrimeiraVisita && pctPrimeiraVisita > 0 && (() => {
+        const exemplo = (servicos.find(s => s.uuid === SERVICOS[0].uuid) || servicos[0]);
+        return (
+          <div
+            onClick={fecharPopupPrimeiraVisita}
+            style={{
+              position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              zIndex: 2100, padding: '20px'
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: 'linear-gradient(160deg, #2d2d2d 0%, #141414 100%)', border: '2px solid #d4af37',
+                borderRadius: '16px', padding: '28px 22px 20px', maxWidth: '380px', width: '100%',
+                textAlign: 'center', position: 'relative', boxShadow: '0 10px 40px rgba(212,175,55,0.25)'
+              }}
+            >
+              <button
+                onClick={fecharPopupPrimeiraVisita}
+                aria-label="Fechar"
+                style={{ position: 'absolute', top: '10px', right: '12px', background: 'transparent', border: 'none', color: '#999', fontSize: '20px', cursor: 'pointer', lineHeight: 1 }}
+              >
+                ✕
+              </button>
+              <p style={{ color: '#d4af37', fontSize: '11px', letterSpacing: '2px', fontWeight: 'bold', margin: '0 0 8px 0' }}>KAIZEN BARBER SHOP</p>
+              <h3 style={{ color: '#fff', margin: '0 0 6px 0', fontSize: '21px' }}>👋 {t('pv_popup_titulo')}</h3>
+              <div style={{ color: '#d4af37', fontSize: '56px', fontWeight: 900, lineHeight: 1.05, margin: '6px 0 2px' }}>{pctPrimeiraVisita}% OFF</div>
+              <p style={{ color: '#e8e8e8', fontSize: '14px', margin: '0 0 16px 0', lineHeight: 1.4 }}>{t('pv_popup_sub')}</p>
+              {exemplo && exemplo.preco > 0 && (
+                <div style={{ background: 'rgba(0,0,0,0.35)', border: '1px solid #404040', borderRadius: '10px', padding: '12px', marginBottom: '16px' }}>
+                  <p style={{ color: '#e8e8e8', margin: '0 0 4px 0', fontSize: '14px', fontWeight: 'bold' }}>✂️ {getNomeServico(exemplo, idioma)}</p>
+                  <p style={{ margin: 0 }}>
+                    <span style={{ textDecoration: 'line-through', color: '#999', fontSize: '16px', marginRight: '10px' }}>{formatarPreco(exemplo.preco)}</span>
+                    <span style={{ color: '#4ade80', fontWeight: 'bold', fontSize: '26px' }}>{formatarPreco(precoPrimeiraVisita(exemplo.preco))}</span>
+                  </p>
+                </div>
+              )}
+              <button
+                onClick={ativarPrimeiraVisita}
+                style={{ width: '100%', background: '#d4af37', color: '#1a1a1a', border: 'none', padding: '14px 12px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', fontSize: '15px', lineHeight: 1.3 }}
+              >
+                {t('pv_popup_botao')}
+              </button>
+              <button
+                onClick={fecharPopupPrimeiraVisita}
+                style={{ width: '100%', background: 'transparent', color: '#999', border: 'none', padding: '10px', marginTop: '4px', cursor: 'pointer', fontSize: '13px', textDecoration: 'underline' }}
+              >
+                {t('pv_popup_ja_cliente')}
+              </button>
+              <p style={{ color: '#777', fontSize: '11px', margin: '6px 0 0 0' }}>{t('pv_regra')}</p>
+            </div>
+          </div>
+        );
+      })()}
+      {promocaoPopup && !popupPrimeiraVisita && (
         <div
           onClick={() => setPromocaoPopup(null)}
           style={{
@@ -1757,8 +1918,17 @@ function ClientePublico() {
       <main style={{ padding: '30px', maxWidth: '1200px', margin: '0 auto' }}>
 
         {abaAtiva === 'servicos' && (
-          <section>
-            <h2 style={{ color: '#d4af37', marginBottom: '30px' }}>💈 {t('servicos_titulo')}</h2>
+          <section id="kaizen-lista-servicos" style={{ scrollMarginTop: '10px' }}>
+            <h2 style={{ color: '#d4af37', marginBottom: descontoPrimeiraVisitaAtivo ? '16px' : '30px' }}>💈 {t('servicos_titulo')}</h2>
+            {descontoPrimeiraVisitaAtivo && (
+          <div style={{ background: 'rgba(22, 101, 52, 0.35)', border: '1px solid #4ade80', borderRadius: '10px', padding: '12px 14px', marginBottom: '16px' }}>
+            <p style={{ color: '#e8e8e8', margin: 0, fontSize: '14px', lineHeight: 1.5, fontWeight: 'bold' }}>{t('pv_banner', { pct: pctPrimeiraVisita })}</p>
+            <p style={{ color: '#aaa', margin: '6px 0 0 0', fontSize: '12px' }}>
+              {t('pv_regra')}{' '}
+              <button type="button" onClick={desativarPrimeiraVisita} style={{ background: 'transparent', border: 'none', color: '#999', fontSize: '12px', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>{t('pv_banner_desativar')}</button>
+            </p>
+          </div>
+            )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {servicos.map((servico, idx) => {
                 const nomeServico = getNomeServico(servico, idioma);
@@ -1788,7 +1958,13 @@ function ClientePublico() {
                         {idx + 1}. {nomeServico.toUpperCase()}
                       </h3>
                       <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        {precosEspeciais[servico.uuid] && precosEspeciais[servico.uuid].preco < servico.preco ? (
+                        {descontoPrimeiraVisitaAtivo && servico.preco > 0 ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ textDecoration: 'line-through', color: '#999', fontSize: '14px' }}>{formatarPreco(servico.preco)}</span>
+                            <span style={{ color: '#4ade80', fontWeight: 'bold', fontSize: '20px' }}>{formatarPreco(precoPrimeiraVisita(servico.preco))}</span>
+                            <span style={{ background: '#dc2626', color: '#fff', fontSize: '11px', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', alignSelf: 'center' }}>{t('pv_badge', { pct: pctPrimeiraVisita })}</span>
+                          </span>
+                        ) : precosEspeciais[servico.uuid] && precosEspeciais[servico.uuid].preco < servico.preco ? (
                           <span>
                             <span style={{ textDecoration: 'line-through', color: '#999', marginRight: '6px', fontSize: '13px' }}>{formatarPreco(servico.preco)}</span>
                             <span style={{ color: '#d4af37', fontWeight: 'bold', fontSize: '16px' }}>💎 {formatarPreco(precosEspeciais[servico.uuid].preco)}</span>
@@ -1895,6 +2071,15 @@ function ClientePublico() {
           </section>
         )}
 
+        {abaAtiva === 'agendar' && descontoPrimeiraVisitaAtivo && (
+          <div style={{ background: 'rgba(22, 101, 52, 0.35)', border: '1px solid #4ade80', borderRadius: '10px', padding: '12px 14px', marginBottom: '16px' }}>
+            <p style={{ color: '#e8e8e8', margin: 0, fontSize: '14px', lineHeight: 1.5, fontWeight: 'bold' }}>{t('pv_banner', { pct: pctPrimeiraVisita })}</p>
+            <p style={{ color: '#aaa', margin: '6px 0 0 0', fontSize: '12px' }}>
+              {t('pv_regra')}{' '}
+              <button type="button" onClick={desativarPrimeiraVisita} style={{ background: 'transparent', border: 'none', color: '#999', fontSize: '12px', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>{t('pv_banner_desativar')}</button>
+            </p>
+          </div>
+        )}
         {abaAtiva === 'agendar' && (
           <section style={{
             backgroundImage: 'url(/images/agendar_bg.jpg)',
@@ -1918,7 +2103,11 @@ function ClientePublico() {
                   style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #404040', background: '#1a1a1a', color: '#e8e8e8', boxSizing: 'border-box' }}
                 >
                   <option value="">{t('agendar_servico_placeholder')}</option>
-                  {servicos.map(s => (<option key={s.id} value={s.nome}>{getNomeServico(s, idioma)} ({s.duracao})</option>))}
+                  {servicos.map(s => (
+                    <option key={s.id} value={s.nome}>
+                      {getNomeServico(s, idioma)} ({s.duracao}){descontoPrimeiraVisitaAtivo && s.preco > 0 ? ` — ${formatarPreco(s.preco)} → ${formatarPreco(precoPrimeiraVisita(s.preco))}` : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -2563,13 +2752,13 @@ function ClientePublico() {
                 📅 {diaHorarioSelecionado.data.toLocaleDateString(localeAtual)} · 🕐 {diaHorarioSelecionado.hora} - {somarMinutos(diaHorarioSelecionado.hora, duracaoSelecionada)} ({duracaoSelecionada} min)
               </p>
               <p style={{ margin: 0 }}>
-                {(promocaoDoAgendamentoAtual() || calcularPrecoFinal() < (servicoSelecionadoInfo?.preco || 0)) ? (
+                {calcularPrecoExibido() < (servicoSelecionadoInfo?.preco || 0) ? (
                   <>
                     <span style={{ textDecoration: 'line-through', color: '#999', marginRight: '8px' }}>{formatarPreco(servicoSelecionadoInfo?.preco || 0)}</span>
-                    <span style={{ color: '#4ade80', fontWeight: 'bold', fontSize: '18px' }}>{formatarPreco(calcularPrecoFinal())}</span>
+                    <span style={{ color: '#4ade80', fontWeight: 'bold', fontSize: descontoPrimeiraVisitaAtivo ? '22px' : '18px' }}>{formatarPreco(calcularPrecoExibido())}</span>
                   </>
                 ) : (
-                  <span style={{ color: '#d4af37', fontWeight: 'bold', fontSize: '18px' }}>{formatarPreco(calcularPrecoFinal())}</span>
+                  <span style={{ color: '#d4af37', fontWeight: 'bold', fontSize: '18px' }}>{formatarPreco(calcularPrecoExibido())}</span>
                 )}
               </p>
               {servicoSelecionadoInfo && precosEspeciais[servicoSelecionadoInfo.uuid] && (
@@ -2577,10 +2766,18 @@ function ClientePublico() {
                   💎 {t('preco_especial_tag')}
                 </p>
               )}
-              {promocaoDoAgendamentoAtual() && (
+              {promocaoDoAgendamentoAtual() && calcularPrecoExibido() === calcularPrecoFinal() && (
                 <p style={{ margin: '6px 0 0 0', color: '#4ade80', fontSize: '12px', fontWeight: 'bold' }}>
                   🏷️ {t('modal_promocao_aplicada', { nome: promocaoDoAgendamentoAtual().nome })}
                 </p>
+              )}
+              {descontoPrimeiraVisitaAtivo && calcularPrecoExibido() < calcularPrecoFinal() && (
+                <div style={{ marginTop: '10px', background: 'rgba(22, 101, 52, 0.35)', border: '1px solid #4ade80', borderRadius: '6px', padding: '8px 10px' }}>
+                  <p style={{ margin: 0, color: '#4ade80', fontSize: '13px', fontWeight: 'bold', lineHeight: 1.4 }}>
+                    {t('pv_modal_garantido', { pct: pctPrimeiraVisita, valor: formatarPreco(calcularPrecoExibido()) })}
+                  </p>
+                  <p style={{ margin: '4px 0 0 0', color: '#aaa', fontSize: '11px' }}>{t('pv_regra')}</p>
+                </div>
               )}
             </div>
 
