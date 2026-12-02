@@ -22,7 +22,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 const TELNYX_API_KEY = Deno.env.get("TELNYX_API_KEY");
 // Perfil "Kaizen" do Telnyx Verify (Mission Control > Verify > Profiles).
 // Não é segredo: sozinho não dá acesso a nada.
-const TELNYX_VERIFY_PROFILE_ID = Deno.env.get("TELNYX_VERIFY_PROFILE_ID") ?? "";
+const TELNYX_VERIFY_PROFILE_ID = Deno.env.get("TELNYX_VERIFY_PROFILE_ID") ?? "4901a234-fdb5-4e22-927c-ce6f560886f8";
 const USA_TELNYX = !!(TELNYX_API_KEY && TELNYX_VERIFY_PROFILE_ID);
 
 const ACCOUNT_SID = Deno.env.get("TWILIO_ACCOUNT_SID");
