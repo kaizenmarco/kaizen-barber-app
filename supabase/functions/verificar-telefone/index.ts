@@ -1,20 +1,46 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-// Confirmação de telefone por SMS (Twilio Verify) no app público.
+// Confirmação de telefone por SMS no app público.
 //
 // Dois passos, chamados pelo site (ClientePublico.jsx):
-//   { acao: "enviar",    telefone, idioma }                       -> manda o código por SMS
+//   { acao: "enviar",    telefone, idioma, captcha_token }        -> manda o código por SMS
 //   { acao: "confirmar", telefone, codigo, nome, email, data_nascimento }
 //        -> confere o código, acha/cria o cliente e devolve um "token" que o
 //           trigger exigir_telefone_verificado() exige pra aceitar o agendamento.
 //
-// Credenciais ficam nos secrets da função (Supabase > Edge Functions > Secrets):
-//   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_VERIFY_SERVICE_SID
+// Provedor do SMS (dez/2026): Telnyx Verify (mesma conta do WhatsApp). O
+// Twilio Verify fica só de reserva enquanto os secrets dele existirem — dá
+// pra desligar a conta Twilio: sem ele, segue só a Telnyx.
+//
+// Secrets (Supabase > Edge Functions > Secrets):
+//   TELNYX_API_KEY (já usado pelo WhatsApp)
+//   TELNYX_VERIFY_PROFILE_ID (opcional — o padrão está logo abaixo)
+//   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_VERIFY_SERVICE_SID (reserva, opcionais)
+//   RECAPTCHA_SECRET_KEY (opcional — modo monitor, nunca bloqueia; ver abaixo)
+
+const TELNYX_API_KEY = Deno.env.get("TELNYX_API_KEY");
+// Perfil "Kaizen" do Telnyx Verify (Mission Control > Verify > Profiles).
+// Não é segredo: sozinho não dá acesso a nada.
+const TELNYX_VERIFY_PROFILE_ID = Deno.env.get("TELNYX_VERIFY_PROFILE_ID") ?? "";
+const USA_TELNYX = !!(TELNYX_API_KEY && TELNYX_VERIFY_PROFILE_ID);
 
 const ACCOUNT_SID = Deno.env.get("TWILIO_ACCOUNT_SID");
 const AUTH_TOKEN = Deno.env.get("TWILIO_AUTH_TOKEN");
 const VERIFY_SID = Deno.env.get("TWILIO_VERIFY_SERVICE_SID");
+const USA_TWILIO = !!(ACCOUNT_SID && AUTH_TOKEN && VERIFY_SID);
+
+const RECAPTCHA_SECRET_KEY = Deno.env.get("RECAPTCHA_SECRET_KEY");
+
+// MODO MONITOR (desde 06/10/2026): depois de confirmar 2 clientes reais
+// barrados em 4 dias (04/10 e 06/10), e de constatar que o limite de
+// agendamentos por cliente no banco (abaixo + trigger
+// limitar_agendamentos_sequenciais_anonimo) já fecha sozinho o tipo de
+// ataque que aconteceu em 02/10, o captcha PAROU DE BLOQUEAR qualquer
+// pessoa. Ele continua calculando e registrando a nota de cada tentativa
+// (log "reCAPTCHA"), só que BLOQUEAR_DE_VERDADE fica em false sempre.
+const BLOQUEAR_DE_VERDADE = false;
+const RECAPTCHA_NOTA_MINIMA = 0.3;
 
 // Mesma lista de países do seletor no site (config/paisesTelefone.js).
 // Restringir evita que alguém use a função pra disparar SMS caro pra
@@ -29,10 +55,8 @@ const MAX_POR_TELEFONE_24H = 8;
 const MAX_POR_IP_1H = 10;
 
 // Por quanto tempo o telefone confirmado vale neste aparelho, sem pedir
-// código de novo. 1 ano = na prática "confirma uma vez só" (pedido do
-// Marco, pra economizar SMS); só pede de novo se trocar de celular ou
-// limpar os dados do navegador.
-const VALIDADE_TOKEN_DIAS = 365;
+// código de novo (baixado de 365 pra 45 dias depois do ataque de 02/10/2026).
+const VALIDADE_TOKEN_DIAS = 45;
 
 const LOCALE_TWILIO: Record<string, string> = { "pt-BR": "pt-BR", en: "en", ja: "ja", es: "es" };
 
@@ -42,8 +66,7 @@ const CORS = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-// Sempre 200 com { ok, erro } — assim o site lê o motivo direto, sem
-// precisar decifrar o erro genérico do supabase.functions.invoke.
+// Sempre 200 com { ok, erro } — assim o site lê o motivo direto.
 const responder = (corpo: Record<string, unknown>) =>
   new Response(JSON.stringify(corpo), { headers: { ...CORS, "Content-Type": "application/json" } });
 
@@ -52,6 +75,41 @@ const telefoneValido = (tel: string) =>
 
 const ultimos9 = (tel: string | null) => (tel || "").replace(/\D/g, "").slice(-9);
 
+async function captchaResultado(token: unknown): Promise<{ bloquear: boolean; motivo: string }> {
+  if (!RECAPTCHA_SECRET_KEY) return { bloquear: false, motivo: "captcha_nao_configurado" };
+  if (typeof token !== "string" || !token) {
+    console.log("reCAPTCHA (modo monitor): sem token, deixa passar");
+    return { bloquear: false, motivo: "sem_token" };
+  }
+  try {
+    const resp = await fetch("https://www.google.com/recaptcha/api/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ secret: RECAPTCHA_SECRET_KEY, response: token }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    const resumo = `nota=${json?.score} acao=${json?.action} dominio=${json?.hostname} success=${json?.success} erros=${JSON.stringify(json?.["error-codes"] ?? [])}`;
+    const seriaBloqueado = json?.success === true && typeof json?.score === "number" && json.score < RECAPTCHA_NOTA_MINIMA;
+    console.log(`reCAPTCHA (modo monitor${seriaBloqueado ? ", BLOQUEARIA se ativo" : ""}):`, resumo);
+    return { bloquear: BLOQUEAR_DE_VERDADE && seriaBloqueado, motivo: seriaBloqueado ? "nota_baixa" : "ok" };
+  } catch (e) {
+    console.error("Erro ao validar reCAPTCHA, deixa passar:", e);
+    return { bloquear: false, motivo: "erro_de_rede" };
+  }
+}
+
+// ---------------------------------------------------------------- Telnyx ---
+async function telnyx(caminho: string, corpo: Record<string, unknown>) {
+  const resp = await fetch(`https://api.telnyx.com/v2/${caminho}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TELNYX_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ ...corpo, verify_profile_id: TELNYX_VERIFY_PROFILE_ID }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  return { ok: resp.ok, status: resp.status, json };
+}
+
+// ---------------------------------------------------------------- Twilio ---
 async function twilio(caminho: string, params: Record<string, string>) {
   const resp = await fetch(`https://verify.twilio.com/v2/Services/${VERIFY_SID}/${caminho}`, {
     method: "POST",
@@ -65,12 +123,61 @@ async function twilio(caminho: string, params: Record<string, string>) {
   return { ok: resp.ok, status: resp.status, json };
 }
 
+type Resultado = "ok" | "telefone_invalido" | "muitas_tentativas" | "falha_envio";
+
+async function enviarCodigo(telefone: string, idioma: string): Promise<Resultado> {
+  if (USA_TELNYX) {
+    const r = await telnyx("verifications/sms", { phone_number: telefone, timeout_secs: 600 });
+    if (r.ok) return "ok";
+    console.error("Telnyx Verify (enviar):", r.status, JSON.stringify(r.json));
+    if (r.status === 429) return "muitas_tentativas";
+    if (!USA_TWILIO) return r.status === 422 ? "telefone_invalido" : "falha_envio";
+  }
+  if (USA_TWILIO) {
+    const r = await twilio("Verifications", { To: telefone, Channel: "sms", Locale: LOCALE_TWILIO[idioma] || "en" });
+    if (r.ok) return "ok";
+    console.error("Twilio (enviar):", r.status, r.json);
+    // 60200 = número inválido; 60203 = muitas tentativas pro mesmo número
+    if (r.json?.code === 60200 || r.json?.code === 21211) return "telefone_invalido";
+    if (r.json?.code === 60203) return "muitas_tentativas";
+    return "falha_envio";
+  }
+  return "falha_envio";
+}
+
+type Conferencia = "aprovado" | "codigo_incorreto" | "codigo_expirado" | "falha_confirmacao";
+
+async function conferirCodigo(telefone: string, codigo: string): Promise<Conferencia> {
+  if (USA_TELNYX) {
+    const r = await telnyx(`verifications/by_phone_number/${encodeURIComponent(telefone)}/actions/verify`, { code: codigo });
+    if (r.ok) return r.json?.data?.response_code === "accepted" ? "aprovado" : "codigo_incorreto";
+    // 404 = nenhum código pendente na Telnyx pra esse número: pode ter saído
+    // pelo Twilio (reserva) — tenta lá antes de dizer que expirou.
+    if (r.status !== 404) {
+      console.error("Telnyx Verify (confirmar):", r.status, JSON.stringify(r.json));
+      if (!USA_TWILIO) return r.status === 422 || r.status === 400 ? "codigo_incorreto" : "falha_confirmacao";
+    } else if (!USA_TWILIO) {
+      return "codigo_expirado";
+    }
+  }
+  if (USA_TWILIO) {
+    const r = await twilio("VerificationCheck", { To: telefone, Code: codigo });
+    if (r.status === 404) return "codigo_expirado";
+    if (!r.ok) {
+      console.error("Twilio (confirmar):", r.status, r.json);
+      return "falha_confirmacao";
+    }
+    return r.json?.status === "approved" ? "aprovado" : "codigo_incorreto";
+  }
+  return "falha_confirmacao";
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
   try {
-    if (!ACCOUNT_SID || !AUTH_TOKEN || !VERIFY_SID) {
-      console.error("Secrets do Twilio não configurados.");
+    if (!USA_TELNYX && !USA_TWILIO) {
+      console.error("Nenhum provedor de SMS configurado (Telnyx Verify ou Twilio).");
       return responder({ ok: false, erro: "nao_configurado" });
     }
 
@@ -85,6 +192,11 @@ Deno.serve(async (req: Request) => {
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
     if (acao === "enviar") {
+      const captcha = await captchaResultado(corpo?.captcha_token);
+      if (captcha.bloquear) {
+        return responder({ ok: false, erro: "captcha_invalido" });
+      }
+
       const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || null;
       const agora = Date.now();
       const desde = (ms: number) => new Date(agora - ms).toISOString();
@@ -106,19 +218,8 @@ Deno.serve(async (req: Request) => {
 
       await supabase.from("verificacao_telefone_envios").insert({ telefone, ip });
 
-      const r = await twilio("Verifications", {
-        To: telefone,
-        Channel: "sms",
-        Locale: LOCALE_TWILIO[corpo?.idioma] || "en",
-      });
-      if (!r.ok) {
-        console.error("Twilio (enviar):", r.status, r.json);
-        // 60200 = número inválido; 60203 = muitas tentativas pro mesmo número
-        if (r.json?.code === 60200 || r.json?.code === 21211) return responder({ ok: false, erro: "telefone_invalido" });
-        if (r.json?.code === 60203) return responder({ ok: false, erro: "muitas_tentativas" });
-        return responder({ ok: false, erro: "falha_envio" });
-      }
-      return responder({ ok: true });
+      const resultado = await enviarCodigo(telefone, corpo?.idioma);
+      return resultado === "ok" ? responder({ ok: true }) : responder({ ok: false, erro: resultado });
     }
 
     if (acao === "confirmar") {
@@ -131,13 +232,8 @@ Deno.serve(async (req: Request) => {
         return responder({ ok: false, erro: "dados_incompletos" });
       }
 
-      const r = await twilio("VerificationCheck", { To: telefone, Code: codigo });
-      if (r.status === 404) return responder({ ok: false, erro: "codigo_expirado" });
-      if (!r.ok) {
-        console.error("Twilio (confirmar):", r.status, r.json);
-        return responder({ ok: false, erro: "falha_confirmacao" });
-      }
-      if (r.json?.status !== "approved") return responder({ ok: false, erro: "codigo_incorreto" });
+      const conferencia = await conferirCodigo(telefone, codigo);
+      if (conferencia !== "aprovado") return responder({ ok: false, erro: conferencia });
 
       // Telefone comprovado. Acha o cliente primeiro pelo telefone (é o dado
       // confirmado agora), depois pelo e-mail; se não existir, cria.
