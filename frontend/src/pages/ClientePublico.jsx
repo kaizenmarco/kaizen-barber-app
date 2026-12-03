@@ -2928,6 +2928,19 @@ function ClientePublico() {
                     {segundosReenvioSms > 0 ? t('sms_reenviar_em', { s: segundosReenvioSms }) : `🔁 ${t('sms_reenviar')}`}
                   </button>
                 </div>
+                {segundosReenvioSms === 0 && (
+                  <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid #404040' }}>
+                    <p style={{ margin: '0 0 8px 0', color: '#bbb', fontSize: '12px', lineHeight: '1.45' }}>💡 {t('sms_dica_nao_chegou')}</p>
+                    <a
+                      href={`https://wa.me/${WHATSAPP_NUMERO}?text=${encodeURIComponent(`${t('sms_whatsapp_mensagem')} (${telefoneSms})`)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ display: 'inline-block', color: '#25D366', fontSize: '13px', fontWeight: 'bold', textDecoration: 'none' }}
+                    >
+                      💬 {t('sms_whatsapp_ajuda')}
+                    </a>
+                  </div>
+                )}
               </div>
             ) : (
               <button onClick={handleConfirmarAgendamento} disabled={carregando} style={{ width: '100%', background: '#d4af37', color: '#1a1a1a', border: 'none', padding: '14px', borderRadius: '6px', fontWeight: 'bold', cursor: carregando ? 'wait' : 'pointer', fontSize: '15px' }}>

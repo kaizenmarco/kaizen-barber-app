@@ -9,9 +9,10 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 //        -> confere o código, acha/cria o cliente e devolve um "token" que o
 //           trigger exigir_telefone_verificado() exige pra aceitar o agendamento.
 //
-// Provedor do SMS (dez/2026): Telnyx Verify (mesma conta do WhatsApp). O
-// Twilio Verify fica só de reserva enquanto os secrets dele existirem — dá
-// pra desligar a conta Twilio: sem ele, segue só a Telnyx.
+// Provedores do SMS (dez/2026): Telnyx Verify (mesma conta do WhatsApp) e
+// Twilio Verify. O 1º código vai pela Telnyx; o "Reenviar código" vai pelo
+// outro provedor (ver enviarCodigo). Sem os secrets do Twilio, tudo segue só
+// pela Telnyx.
 //
 // Secrets (Supabase > Edge Functions > Secrets):
 //   TELNYX_API_KEY (já usado pelo WhatsApp)
@@ -124,52 +125,84 @@ async function twilio(caminho: string, params: Record<string, string>) {
 }
 
 type Resultado = "ok" | "telefone_invalido" | "muitas_tentativas" | "falha_envio";
+type Provedor = "telnyx" | "twilio";
 
-async function enviarCodigo(telefone: string, idioma: string): Promise<Resultado> {
-  if (USA_TELNYX) {
-    const r = await telnyx("verifications/sms", { phone_number: telefone, timeout_secs: 600 });
-    if (r.ok) return "ok";
-    console.error("Telnyx Verify (enviar):", r.status, JSON.stringify(r.json));
-    if (r.status === 429) return "muitas_tentativas";
-    if (!USA_TWILIO) return r.status === 422 ? "telefone_invalido" : "falha_envio";
-  }
-  if (USA_TWILIO) {
-    const r = await twilio("Verifications", { To: telefone, Channel: "sms", Locale: LOCALE_TWILIO[idioma] || "en" });
-    if (r.ok) return "ok";
-    console.error("Twilio (enviar):", r.status, r.json);
-    // 60200 = número inválido; 60203 = muitas tentativas pro mesmo número
-    if (r.json?.code === 60200 || r.json?.code === 21211) return "telefone_invalido";
-    if (r.json?.code === 60203) return "muitas_tentativas";
-    return "falha_envio";
-  }
+async function enviarPorTelnyx(telefone: string): Promise<Resultado> {
+  const r = await telnyx("verifications/sms", { phone_number: telefone, timeout_secs: 600 });
+  if (r.ok) return "ok";
+  console.error("Telnyx Verify (enviar):", r.status, JSON.stringify(r.json));
+  if (r.status === 429) return "muitas_tentativas";
+  return r.status === 422 ? "telefone_invalido" : "falha_envio";
+}
+
+async function enviarPorTwilio(telefone: string, idioma: string): Promise<Resultado> {
+  const r = await twilio("Verifications", { To: telefone, Channel: "sms", Locale: LOCALE_TWILIO[idioma] || "en" });
+  if (r.ok) return "ok";
+  console.error("Twilio (enviar):", r.status, r.json);
+  // 60200 = número inválido; 60203 = muitas tentativas pro mesmo número
+  if (r.json?.code === 60200 || r.json?.code === 21211) return "telefone_invalido";
+  if (r.json?.code === 60203) return "muitas_tentativas";
   return "falha_envio";
+}
+
+// 1º pedido: Telnyx. "Reenviar código" (outro pedido nos últimos 15 min):
+// vai pelo OUTRO provedor, porque quando um SMS não chega quase sempre é a
+// rota/operadora daquele provedor que barrou (caso de 03/12/2026: 3 SMS da
+// Telnyx recusados pela operadora da cliente). Se o escolhido falhar na
+// hora, tenta o outro.
+async function enviarCodigo(telefone: string, idioma: string, tentativaAnterior: number): Promise<Resultado> {
+  const disponiveis: Provedor[] = [];
+  if (USA_TELNYX) disponiveis.push("telnyx");
+  if (USA_TWILIO) disponiveis.push("twilio");
+  if (disponiveis.length === 0) return "falha_envio";
+  const ordem = tentativaAnterior % 2 === 1 && disponiveis.length > 1 ? [...disponiveis].reverse() : disponiveis;
+
+  let resultado: Resultado = "falha_envio";
+  for (const provedor of ordem) {
+    resultado = provedor === "telnyx" ? await enviarPorTelnyx(telefone) : await enviarPorTwilio(telefone, idioma);
+    console.log(`SMS de verificação: tentativa ${tentativaAnterior + 1} por ${provedor} -> ${resultado}`);
+    if (resultado === "ok" || resultado === "telefone_invalido") return resultado;
+  }
+  return resultado;
 }
 
 type Conferencia = "aprovado" | "codigo_incorreto" | "codigo_expirado" | "falha_confirmacao";
 
+async function conferirNaTelnyx(telefone: string, codigo: string): Promise<Conferencia> {
+  const r = await telnyx(`verifications/by_phone_number/${encodeURIComponent(telefone)}/actions/verify`, { code: codigo });
+  if (r.ok) return r.json?.data?.response_code === "accepted" ? "aprovado" : "codigo_incorreto";
+  if (r.status === 404) return "codigo_expirado"; // nenhum código pendente na Telnyx
+  console.error("Telnyx Verify (confirmar):", r.status, JSON.stringify(r.json));
+  return r.status === 422 || r.status === 400 ? "codigo_incorreto" : "falha_confirmacao";
+}
+
+async function conferirNoTwilio(telefone: string, codigo: string): Promise<Conferencia> {
+  const r = await twilio("VerificationCheck", { To: telefone, Code: codigo });
+  if (r.status === 404) return "codigo_expirado";
+  if (!r.ok) {
+    console.error("Twilio (confirmar):", r.status, r.json);
+    return "falha_confirmacao";
+  }
+  return r.json?.status === "approved" ? "aprovado" : "codigo_incorreto";
+}
+
+// O cliente pode ter recebido o código de qualquer um dos dois (1º envio e
+// reenvio vão por provedores diferentes): vale se um deles aprovar.
 async function conferirCodigo(telefone: string, codigo: string): Promise<Conferencia> {
+  const resultados: Conferencia[] = [];
   if (USA_TELNYX) {
-    const r = await telnyx(`verifications/by_phone_number/${encodeURIComponent(telefone)}/actions/verify`, { code: codigo });
-    if (r.ok) return r.json?.data?.response_code === "accepted" ? "aprovado" : "codigo_incorreto";
-    // 404 = nenhum código pendente na Telnyx pra esse número: pode ter saído
-    // pelo Twilio (reserva) — tenta lá antes de dizer que expirou.
-    if (r.status !== 404) {
-      console.error("Telnyx Verify (confirmar):", r.status, JSON.stringify(r.json));
-      if (!USA_TWILIO) return r.status === 422 || r.status === 400 ? "codigo_incorreto" : "falha_confirmacao";
-    } else if (!USA_TWILIO) {
-      return "codigo_expirado";
-    }
+    const r = await conferirNaTelnyx(telefone, codigo);
+    if (r === "aprovado") return r;
+    resultados.push(r);
   }
   if (USA_TWILIO) {
-    const r = await twilio("VerificationCheck", { To: telefone, Code: codigo });
-    if (r.status === 404) return "codigo_expirado";
-    if (!r.ok) {
-      console.error("Twilio (confirmar):", r.status, r.json);
-      return "falha_confirmacao";
-    }
-    return r.json?.status === "approved" ? "aprovado" : "codigo_incorreto";
+    const r = await conferirNoTwilio(telefone, codigo);
+    if (r === "aprovado") return r;
+    resultados.push(r);
   }
-  return "falha_confirmacao";
+  if (resultados.includes("codigo_incorreto")) return "codigo_incorreto";
+  if (resultados.includes("falha_confirmacao")) return "falha_confirmacao";
+  return "codigo_expirado";
 }
 
 Deno.serve(async (req: Request) => {
@@ -201,7 +234,7 @@ Deno.serve(async (req: Request) => {
       const agora = Date.now();
       const desde = (ms: number) => new Date(agora - ms).toISOString();
 
-      const [{ count: ultimos10min }, { count: ultimas24h }, { count: doIp }] = await Promise.all([
+      const [{ count: ultimos10min }, { count: ultimas24h }, { count: doIp }, { count: ultimos15min }] = await Promise.all([
         supabase.from("verificacao_telefone_envios").select("id", { count: "exact", head: true })
           .eq("telefone", telefone).gte("criado_em", desde(10 * 60_000)),
         supabase.from("verificacao_telefone_envios").select("id", { count: "exact", head: true })
@@ -210,6 +243,8 @@ Deno.serve(async (req: Request) => {
           ? supabase.from("verificacao_telefone_envios").select("id", { count: "exact", head: true })
               .eq("ip", ip).gte("criado_em", desde(3600_000))
           : Promise.resolve({ count: 0 }),
+        supabase.from("verificacao_telefone_envios").select("id", { count: "exact", head: true })
+          .eq("telefone", telefone).gte("criado_em", desde(15 * 60_000)),
       ]);
 
       if ((ultimos10min ?? 0) >= MAX_POR_TELEFONE_10MIN || (ultimas24h ?? 0) >= MAX_POR_TELEFONE_24H || (doIp ?? 0) >= MAX_POR_IP_1H) {
@@ -218,7 +253,7 @@ Deno.serve(async (req: Request) => {
 
       await supabase.from("verificacao_telefone_envios").insert({ telefone, ip });
 
-      const resultado = await enviarCodigo(telefone, corpo?.idioma);
+      const resultado = await enviarCodigo(telefone, corpo?.idioma, ultimos15min ?? 0);
       return resultado === "ok" ? responder({ ok: true }) : responder({ ok: false, erro: resultado });
     }
 
