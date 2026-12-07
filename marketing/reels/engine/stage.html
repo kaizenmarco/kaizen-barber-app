@@ -5,6 +5,7 @@
 <title>Kaizen Reels</title>
 <style>
   @font-face { font-family: 'Anton'; src: url('../fonts/anton.woff2') format('woff2'); }
+  @font-face { font-family: 'Cinzel'; font-weight: 400 900; src: url('../fonts/cinzel.woff2') format('woff2'); }
   @font-face { font-family: 'Inter'; font-weight: 400; src: url('../fonts/inter-400.woff2') format('woff2'); }
   @font-face { font-family: 'Inter'; font-weight: 800; src: url('../fonts/inter-800.woff2') format('woff2'); }
   html, body { margin: 0; background: #111; }
@@ -31,7 +32,7 @@
   };
   window.pronto = (async () => {
     await new Promise((ok, erro) => { const s = document.createElement('script'); s.src = roteiro; s.onload = ok; s.onerror = () => erro(new Error('Roteiro não encontrado: ' + roteiro)); document.head.appendChild(s); });
-    await Promise.all(['Anton', '400 10px Inter', '800 10px Inter'].map(f => document.fonts.load(f.includes('px') ? f : `10px ${f}`)));
+    await Promise.all(['Anton', '900 10px Cinzel', '400 10px Inter', '800 10px Inter'].map(f => document.fonts.load(f.includes('px') ? f : `10px ${f}`)));
     await KaizenReels.carregarImagens(IMAGENS);
     const info = KaizenReels.prepararRoteiro(window.ROTEIRO);
     const ctx = document.getElementById('c').getContext('2d');

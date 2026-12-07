@@ -12,7 +12,8 @@
 // braams:   [segundos]      acorde grave distorcido, longo (momentos de virada)
 // risers:   [{ ini, fim }]  subida de ruído/tom antes de uma virada
 // ============================================================================
-export function gerarTrilha({ duracao, bpm = 100, secoes = [], impactos = [], braams = [], risers = [] }) {
+export function gerarTrilha({ duracao, bpm = 100, secoes = [], impactos = [], braams = [], risers = [], estilo = 'epico' }) {
+  const ANTIGO = estilo === 'antigo';
   const SR = 44100, N = Math.ceil((duracao + 2.5) * SR);
   const L = new Float32Array(N), R = new Float32Array(N);
   let seed = 7; const ruido = () => { seed = (seed * 16807) % 2147483647; return seed / 1073741823.5 - 1; };
@@ -22,8 +23,9 @@ export function gerarTrilha({ duracao, bpm = 100, secoes = [], impactos = [], br
   const beat = 60 / bpm;
 
   // progressão em Lá menor: Am  F  C  G  (2 compassos cada acorde)
-  const acordes = [[57, 60, 64], [53, 57, 60], [48, 55, 60], [55, 59, 62]];
-  const baixos = [33, 29, 36, 31];
+  // estilo 'antigo': Ré menor harmônica  Dm  Bb  Gm  A  (soa "oriental/bíblico")
+  const acordes = ANTIGO ? [[50, 53, 57], [46, 50, 53], [43, 46, 50], [45, 49, 52]] : [[57, 60, 64], [53, 57, 60], [48, 55, 60], [55, 59, 62]];
+  const baixos = ANTIGO ? [38, 34, 31, 33] : [33, 29, 36, 31];
   const compasso = beat * 4;
 
   // ---------- PAD (serras desafinadas, filtro passa-baixa) ----------
@@ -32,7 +34,7 @@ export function gerarTrilha({ duracao, bpm = 100, secoes = [], impactos = [], br
     for (let i = 0; i < N; i++) {
       const t = i / SR, idx = Math.floor(t / (compasso * 2)) % 4;
       const n = nivelEm(t);
-      const notas = n === -1 ? [57, 58, 64] : acordes[idx]; // quebra: cluster tenso
+      const notas = n === -1 ? (ANTIGO ? [50, 51, 57] : [57, 58, 64]) : acordes[idx]; // quebra: cluster tenso
       let sL = 0, sR = 0;
       notas.forEach((m, k) => {
         for (let d = 0; d < 4; d++) {
@@ -42,10 +44,49 @@ export function gerarTrilha({ duracao, bpm = 100, secoes = [], impactos = [], br
           if (d % 2) sL += v; else sR += v;
         }
       });
-      const corte = 0.02 + 0.05 * Math.min(1, Math.max(0, n) / 3) + 0.01 * Math.sin(t * 0.7);
+      const corte = (0.02 + 0.05 * Math.min(1, Math.max(0, n) / 3) + 0.01 * Math.sin(t * 0.7)) * (ANTIGO ? 0.6 : 1);
       lpL += corte * (sL - lpL); lpR += corte * (sR - lpR);
       const amp = (n === -1 ? 0.07 : 0.05) * Math.min(1, t / 2);
       L[i] += lpL * amp; R[i] += lpR * amp;
+    }
+  }
+
+  // ---------- ANTIGO: coro, bordão e alaúde (oud) ----------
+  if (ANTIGO) {
+    // coro "ahh": senoides com harmônicos e vibrato lento, uma oitava acima do acorde
+    const fases = new Float64Array(9);
+    for (let i = 0; i < N; i++) {
+      const t = i / SR, idx = Math.floor(t / (compasso * 2)) % 4, n = nivelEm(t);
+      const notas = n === -1 ? [62, 63] : acordes[idx].map(m => m + 12);
+      let s = 0;
+      notas.forEach((m, k) => {
+        const f = hz(m) * (1 + 0.004 * Math.sin(2 * Math.PI * (4.6 + k * 0.3) * t));
+        fases[k] += f / SR; fases[k] -= Math.floor(fases[k]);
+        const ph = 2 * Math.PI * fases[k];
+        s += Math.sin(ph) + 0.45 * Math.sin(2 * ph) + 0.25 * Math.sin(3 * ph) + 0.12 * Math.sin(5 * ph);
+      });
+      const amp = 0.028 * Math.min(1, t / 3) * (n >= 2 ? 1.3 : 1) * (0.8 + 0.2 * Math.sin(t * 0.5));
+      add(i, s * amp, Math.sin(t * 0.3) * 0.2);
+      // bordão grave em Ré + Lá
+      add(i, (Math.sin(2 * Math.PI * hz(38) * t) + 0.6 * Math.sin(2 * Math.PI * hz(45) * t)) * 0.05 * Math.min(1, t / 2));
+    }
+    // alaúde: Karplus-Strong em colcheias, escala de Ré menor harmônica
+    const escala = [62, 64, 65, 67, 69, 70, 73, 74, 77];
+    let sd = 3; const r2 = () => { sd = (sd * 48271) % 2147483647; return sd / 2147483647; };
+    for (let b = 0; b * beat / 2 < duracao; b++) {
+      const t0 = b * beat / 2, n = nivelEm(t0); if (n < 1) continue;
+      const pos = b % 8; if (n === 1 && pos % 2) continue;
+      if (r2() < (n >= 3 ? 0.1 : 0.3)) continue;
+      const idx = Math.floor(t0 / (compasso * 2)) % 4;
+      const m = pos === 0 ? acordes[idx][0] + 12 : escala[Math.floor(r2() * escala.length)];
+      const per = Math.round(SR / hz(m)), buf = new Float32Array(per);
+      for (let k = 0; k < per; k++) buf[k] = r2() * 2 - 1;
+      const i0 = Math.round(t0 * SR), len = Math.round(0.9 * SR); let p = 0;
+      const pan = (r2() - 0.5) * 0.6, g = pos === 0 ? 0.32 : 0.22;
+      for (let i = 0; i < len; i++) {
+        const a = buf[p], nx = buf[(p + 1) % per]; buf[p] = (a + nx) * 0.5 * 0.996; p = (p + 1) % per;
+        add(i0 + i, a * g * Math.exp(-i / SR * 2.5), pan);
+      }
     }
   }
 
@@ -75,8 +116,27 @@ export function gerarTrilha({ duracao, bpm = 100, secoes = [], impactos = [], br
   const chimbal = (t0, g = 1) => { const i0 = Math.round(t0 * SR); let ant = 0;
     for (let i = 0; i < 0.04 * SR; i++) { const n = ruido(); add(i0 + i, (n - ant) * Math.exp(-i / SR * 110) * 0.09 * g, 0.35); ant = n; } };
 
+  // percussão de mão (darbuka/tambor de moldura): "dum" grave e "tak" seco
+  const dum = (t0, g = 1) => tom(t0, 72, 1.3 * g);
+  const tak = (t0, g = 1, pan = 0.2) => { const i0 = Math.round(t0 * SR); let fase = 0;
+    for (let i = 0; i < 0.12 * SR; i++) { const tt = i / SR; fase += 2 * Math.PI * 420 / SR;
+      add(i0 + i, (ruido() * Math.exp(-tt * 45) * 0.35 + Math.sin(fase) * Math.exp(-tt * 38) * 0.3) * g, pan); } };
   for (let s = 0; s * beat / 4 < duracao; s++) {
     const t0 = s * beat / 4, n = nivelEm(t0), pos = s % 16;
+    if (ANTIGO) {
+      if (n >= 2) {
+        if (pos === 0 || pos === 6 || (n >= 3 && pos === 10)) dum(t0);
+        if (pos === 4 || pos === 12) tak(t0, 1);
+        if (pos === 14 || (n >= 3 && (pos === 7 || pos === 15))) tak(t0, 0.6, -0.3);
+        if (n >= 3 && pos % 2 === 1) chimbal(t0, 0.8);
+        if (n >= 3 && pos === 0 && Math.floor(s / 16) % 2 === 1) bumbo(t0, 0.8);
+      } else if (n === 1 && pos === 0) {
+        dum(t0, 0.8);
+      } else if (n === -1 && pos % 4 === 0) {
+        tak(t0, 0.5, 0);
+      }
+      continue;
+    }
     if (n >= 2) {
       if (pos === 0 || pos === 8 || (n >= 3 && (pos === 10 || pos === 3))) bumbo(t0);
       if (pos === 4 || pos === 12) caixa(t0, n >= 3 ? 1 : 0.7);
