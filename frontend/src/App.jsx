@@ -11,6 +11,7 @@ import PainelEmpresa from './pages/PainelEmpresa';
 import AgendamentoPublico from './pages/public/AgendamentoPublico';
 import CartaoFidelidade from './pages/CartaoFidelidade';
 import CartaoFidelidadeTenant from './pages/public/CartaoFidelidadeTenant';
+import ValePresente from './pages/ValePresente';
 import BannerAnuncio, { capturarOrigemAnuncio } from './components/BannerAnuncio';
 
 // Guarda a origem (UTM) de quem chegou por anúncio antes de qualquer tela abrir.
@@ -101,6 +102,8 @@ function App() {
         <Route path="/b/:slug" element={<AgendamentoPublico />} />
         <Route path="/cartao" element={<CartaoFidelidade />} />
         <Route path="/cartao/:token" element={<CartaoFidelidade />} />
+        <Route path="/valepresente" element={<ValePresente />} />
+        <Route path="/valepresente/:codigo" element={<ValePresente />} />
         <Route path="/b/:slug/cartao" element={<CartaoFidelidadeTenant />} />
         <Route path="/b/:slug/cartao/:token" element={<CartaoFidelidadeTenant />} />
       </Routes>
