@@ -26,6 +26,59 @@ import MeusBonus from './tenant/MeusBonus';
 // Marco, no projeto de produção antigo) — aqui a autenticação e os dados
 // são sempre do projeto kaizen-saas, isolados por empresa via RLS.
 
+// Primeiro acesso / esqueci minha senha (2026-12-10): o link do convite e o
+// de recuperação abrem o painel já logado. Capturamos o endereço logo no
+// carregamento (antes do supabase-js limpar o #access_token) para mostrar a
+// tela "Crie sua senha" em vez de deixar a pessoa sem senha.
+const ENDERECO_INICIAL = typeof window !== 'undefined' ? window.location.search + window.location.hash : '';
+const VEIO_PARA_DEFINIR_SENHA = /primeiro_acesso=1|redefinir_senha=1|type=invite|type=recovery/.test(ENDERECO_INICIAL);
+
+const TEXTOS_SENHA = {
+  'pt-BR': {
+    titulo: 'Crie sua senha',
+    corpo: 'Escolha uma senha para entrar no painel nas próximas vezes.',
+    senha: 'Nova senha (mínimo 6 caracteres)',
+    repetir: 'Repita a senha',
+    salvar: 'Salvar senha e entrar',
+    diferentes: 'As duas senhas não são iguais.',
+    esqueci: 'Esqueci minha senha',
+    recuperarTitulo: 'Criar nova senha',
+    recuperarCorpo: 'Digite o e-mail da sua conta. Vamos enviar um link para você criar uma nova senha.',
+    enviarLink: 'Enviar link',
+    linkEnviado: 'Se esse e-mail tiver conta, enviamos o link para criar uma nova senha. Confira também o spam.',
+    voltarLogin: 'Voltar para o login',
+  },
+  en: {
+    titulo: 'Create your password',
+    corpo: 'Choose a password to sign in to your dashboard next time.',
+    senha: 'New password (at least 6 characters)',
+    repetir: 'Repeat the password',
+    salvar: 'Save password and continue',
+    diferentes: 'The two passwords do not match.',
+    esqueci: 'Forgot my password',
+    recuperarTitulo: 'Create a new password',
+    recuperarCorpo: 'Enter your account email. We will send you a link to create a new password.',
+    enviarLink: 'Send link',
+    linkEnviado: 'If this email has an account, we sent a link to create a new password. Please also check your spam folder.',
+    voltarLogin: 'Back to sign in',
+  },
+  ja: {
+    titulo: 'パスワードを設定',
+    corpo: '次回からダッシュボードにログインするためのパスワードを決めてください。',
+    senha: '新しいパスワード(6文字以上)',
+    repetir: 'もう一度入力',
+    salvar: '保存してはじめる',
+    diferentes: '2つのパスワードが一致しません。',
+    esqueci: 'パスワードを忘れた場合',
+    recuperarTitulo: '新しいパスワードを作成',
+    recuperarCorpo: 'アカウントのメールアドレスを入力してください。新しいパスワードを作成するリンクをお送りします。',
+    enviarLink: 'リンクを送信',
+    linkEnviado: 'このメールアドレスのアカウントがあれば、新しいパスワードを作成するリンクを送信しました。迷惑メールフォルダもご確認ください。',
+    voltarLogin: 'ログインに戻る',
+  },
+};
+const textosSenha = (idioma) => TEXTOS_SENHA[idioma] || TEXTOS_SENHA['pt-BR'];
+
 const CHAVES_ABAS = [
   { key: 'dashboard', labelChave: 'nav.dashboard', admin: true, restrito: false },
   { key: 'clientes', labelChave: 'nav.clientes', admin: true, restrito: false },
@@ -117,7 +170,45 @@ function TelaAssinaturaCancelada({ empresa, aoSair, t }) {
   );
 }
 
+function TelaDefinirSenha({ idioma, mudarIdioma, t, aoConcluir }) {
+  const ts = textosSenha(idioma);
+  const [senha, setSenha] = useState('');
+  const [repetir, setRepetir] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const [erro, setErro] = useState('');
+
+  const salvar = async (e) => {
+    e.preventDefault();
+    setErro('');
+    if (senha !== repetir) { setErro(ts.diferentes); return; }
+    setEnviando(true);
+    const { error } = await supabaseSaaS.auth.updateUser({ password: senha });
+    setEnviando(false);
+    if (error) { setErro(error.message); return; }
+    aoConcluir();
+  };
+
+  return (
+    <div style={{ ...estilos.pagina, ...estilos.centralizado }}>
+      <div style={estilos.cartao}>
+        <SeletorIdioma idioma={idioma} mudarIdioma={mudarIdioma} estilo={{ borderBottom: 'none', padding: 0, marginBottom: '16px' }} />
+        <h2 style={{ color: '#d4af37', textAlign: 'center', marginBottom: '8px' }}>{ts.titulo}</h2>
+        <p style={{ color: '#ccc', fontSize: '14px', textAlign: 'center', marginBottom: '20px' }}>{ts.corpo}</p>
+        <form onSubmit={salvar}>
+          <input style={estilos.input} type="password" autoComplete="new-password" placeholder={ts.senha} value={senha} onChange={(e) => setSenha(e.target.value)} minLength={6} required />
+          <input style={estilos.input} type="password" autoComplete="new-password" placeholder={ts.repetir} value={repetir} onChange={(e) => setRepetir(e.target.value)} minLength={6} required />
+          {erro && <p style={{ color: '#f87171', fontSize: '13px', marginBottom: '14px' }}>{erro}</p>}
+          <button type="submit" style={estilos.botao} disabled={enviando}>
+            {enviando ? t('login.aguarde') : ts.salvar}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function TelaLogin({ idioma, mudarIdioma, t }) {
+  const ts = textosSenha(idioma);
   const navigate = useNavigate();
   const [modo, setModo] = useState('login');
   const [nome, setNome] = useState('');
@@ -133,6 +224,17 @@ function TelaLogin({ idioma, mudarIdioma, t }) {
     const { error } = await supabaseSaaS.auth.signInWithPassword({ email, password: senha });
     if (error) setErro(error.message);
     setEnviando(false);
+  };
+
+  const handleRecuperar = async (e) => {
+    e.preventDefault();
+    setErro(''); setMensagem(''); setEnviando(true);
+    const { error } = await supabaseSaaS.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/?redefinir_senha=1`,
+    });
+    setEnviando(false);
+    if (error) { setErro(error.message); return; }
+    setMensagem(ts.linkEnviado);
   };
 
   const handleCadastro = async (e) => {
@@ -156,6 +258,16 @@ function TelaLogin({ idioma, mudarIdioma, t }) {
         <p style={{ color: '#999', fontSize: '13px', textAlign: 'center', marginBottom: '24px' }}>
           {t('painel.subtitulo')}
         </p>
+        {modo === 'recuperar' ? (
+          <form onSubmit={handleRecuperar}>
+            <p style={{ color: '#ccc', fontSize: '14px', marginBottom: '14px' }}><strong style={{ color: '#d4af37' }}>{ts.recuperarTitulo}</strong><br />{ts.recuperarCorpo}</p>
+            <input style={estilos.input} type="email" placeholder={t('login.email')} value={email} onChange={(e) => setEmail(e.target.value)} required />
+            {erro && <p style={{ color: '#f87171', fontSize: '13px', marginBottom: '14px' }}>{erro}</p>}
+            {mensagem && <p style={{ color: '#4ade80', fontSize: '13px', marginBottom: '14px' }}>{mensagem}</p>}
+            <button type="submit" style={estilos.botao} disabled={enviando}>{enviando ? t('login.aguarde') : ts.enviarLink}</button>
+            <button type="button" style={estilos.botaoSecundario} onClick={() => { setModo('login'); setErro(''); setMensagem(''); }}>{ts.voltarLogin}</button>
+          </form>
+        ) : (
         <form onSubmit={modo === 'login' ? handleLogin : handleCadastro}>
           {modo === 'cadastro' && (
             <input style={estilos.input} placeholder={t('login.nome')} value={nome} onChange={(e) => setNome(e.target.value)} required />
@@ -172,7 +284,13 @@ function TelaLogin({ idioma, mudarIdioma, t }) {
           <button type="button" style={estilos.botaoSecundario} onClick={() => { setModo(modo === 'login' ? 'cadastro' : 'login'); setErro(''); setMensagem(''); }}>
             {modo === 'login' ? t('login.criarUmaConta') : t('login.jaTenhoConta')}
           </button>
+          {modo === 'login' && (
+            <button type="button" style={{ ...estilos.botaoSecundario, marginTop: '10px', border: 'none', fontSize: '13px' }} onClick={() => { setModo('recuperar'); setErro(''); setMensagem(''); }}>
+              {ts.esqueci}
+            </button>
+          )}
         </form>
+        )}
         <button type="button" style={{ ...estilos.botaoSecundario, marginTop: '14px', border: 'none' }} onClick={() => navigate('/')}>
           {t('painel.voltar')}
         </button>
@@ -263,6 +381,7 @@ export default function PainelEmpresa() {
   const [perfil, setPerfil] = useState(null);
   const [empresa, setEmpresa] = useState(null);
   const [profissionalId, setProfissionalId] = useState(null);
+  const [definirSenha, setDefinirSenha] = useState(VEIO_PARA_DEFINIR_SENHA);
 
   // Idioma: detecta automaticamente pt-BR / en / ja pelo idioma do
   // navegador na primeira visita; depois disso, a escolha manual (seletor
@@ -292,7 +411,8 @@ export default function PainelEmpresa() {
       setSession(data.session);
       setCarregando(false);
     });
-    const { data: listener } = supabaseSaaS.auth.onAuthStateChange((_evento, novaSession) => {
+    const { data: listener } = supabaseSaaS.auth.onAuthStateChange((evento, novaSession) => {
+      if (evento === 'PASSWORD_RECOVERY') setDefinirSenha(true);
       setSession(novaSession);
     });
     return () => listener.subscription.unsubscribe();
@@ -309,7 +429,7 @@ export default function PainelEmpresa() {
         .eq('id', session.user.id)
         .maybeSingle();
       if (cancelado) return;
-      setPerfil(perfilData);
+      setPerfil(perfilData || { email: session.user.email, role: null, empresa_id: null });
 
       if (perfilData?.empresa_id) {
         const { data: empresaData } = await supabaseSaaS
@@ -344,6 +464,19 @@ export default function PainelEmpresa() {
 
   if (carregando) return <TelaCarregando t={t} />;
   if (!session) return <TelaLogin idioma={idioma} mudarIdioma={mudarIdioma} t={t} />;
+  if (definirSenha) {
+    return (
+      <TelaDefinirSenha
+        idioma={idioma}
+        mudarIdioma={mudarIdioma}
+        t={t}
+        aoConcluir={() => {
+          setDefinirSenha(false);
+          try { window.history.replaceState(null, '', window.location.pathname); } catch { /* sem history */ }
+        }}
+      />
+    );
+  }
   if (!perfil) return <TelaCarregando t={t} />;
   if (!perfil.empresa_id) return <TelaAguardandoVinculo email={perfil.email} aoSair={handleSair} t={t} />;
   if (empresa?.status === 'cancelado') return <TelaAssinaturaCancelada empresa={empresa} aoSair={handleSair} t={t} />;

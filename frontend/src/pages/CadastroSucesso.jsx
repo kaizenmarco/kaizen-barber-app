@@ -37,11 +37,11 @@ export default function CadastroSucesso() {
     <div style={estilos.pagina}>
       <div style={estilos.cartao}>
         <div style={estilos.icone}>✅</div>
-        <h1 style={estilos.titulo}>Pagamento confirmado!</h1>
+        <h1 style={estilos.titulo}>Seu teste grátis de 14 dias começou!</h1>
         <p style={estilos.texto}>
-          Sua assinatura foi criada e a conta é ativada em alguns instantes. Enviamos para o
-          e-mail que você cadastrou as instruções de acesso — se ainda não tem senha, o e-mail
-          traz o link para criar a sua.
+          Nada foi cobrado hoje: a primeira mensalidade só acontece no 15º dia, e avisamos por
+          e-mail 3 dias antes. Em alguns instantes chega no e-mail que você cadastrou o convite de
+          acesso — abra e clique no link para criar a sua senha do painel.
         </p>
 
         <div style={estilos.bonus}>
@@ -59,7 +59,8 @@ export default function CadastroSucesso() {
         <a href={URL_PAINEL} style={estilos.botao}>Acessar meu painel</a>
 
         <p style={estilos.ajuda}>
-          O e-mail não chegou em alguns minutos? Confira o spam ou fale com o suporte no{' '}
+          O e-mail não chegou em alguns minutos? Confira o spam ou fale com o suporte pelo e-mail{' '}
+          <a href="mailto:suporte@kaizenflowaplicativo.com" style={estilos.linkAjuda}>suporte@kaizenflowaplicativo.com</a> ou no{' '}
           <a href={`https://wa.me/${WHATSAPP_SUPORTE}`} style={estilos.linkAjuda} target="_blank" rel="noopener noreferrer">
             WhatsApp
           </a>.
