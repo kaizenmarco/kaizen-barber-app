@@ -82,6 +82,7 @@ const TEXTOS = {
 
     endereco_titulo: 'Localização',
     endereco_ver_mapa: 'Ver no Google Maps',
+    endereco_referencia: 'Em frente ao McDonald\'s do Korona World',
     contato_titulo: 'Fale conosco',
     contato_whatsapp_mensagem: 'Olá! Gostaria de agendar um horário na Kaizen Barber Shop.',
     endereco_horario_titulo: 'Horário de Funcionamento',
@@ -280,6 +281,7 @@ const TEXTOS = {
 
     endereco_titulo: 'Location',
     endereco_ver_mapa: 'View on Google Maps',
+    endereco_referencia: 'Across from the McDonald\'s at Korona World',
     contato_titulo: 'Contact us',
     contato_whatsapp_mensagem: "Hi! I'd like to book an appointment at Kaizen Barber Shop.",
     endereco_horario_titulo: 'Business Hours',
@@ -478,6 +480,7 @@ const TEXTOS = {
 
     endereco_titulo: 'アクセス',
     endereco_ver_mapa: 'Googleマップで見る',
+    endereco_referencia: 'コロナワールド安城のマクドナルドの向かい側',
     contato_titulo: 'お問い合わせ',
     contato_whatsapp_mensagem: 'こんにちは。Kaizen Barber Shopで予約をしたいです。',
     endereco_horario_titulo: '営業時間',
@@ -676,6 +679,7 @@ const TEXTOS = {
 
     endereco_titulo: 'Ubicación',
     endereco_ver_mapa: 'Ver en Google Maps',
+    endereco_referencia: 'Frente al McDonald\'s de Korona World',
     contato_titulo: 'Contáctanos',
     contato_whatsapp_mensagem: '¡Hola! Me gustaría reservar un turno en Kaizen Barber Shop.',
     endereco_horario_titulo: 'Horario de Atención',

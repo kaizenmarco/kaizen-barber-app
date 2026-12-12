@@ -21,6 +21,8 @@ import { textoVale, consultarVale, erroValeDaMensagem, formatarIenes, nomeServic
 const NOME_ESTABELECIMENTO = 'Kaizen Barber Shop';
 const ENDERECO_ESTABELECIMENTO = 'Aichi-Ken Anjo-Shi, Hamatomi-Cho 4-17, San City Oomy 302';
 const ENDERECO_JAPONES = '〒446-0022 Aichi, Anjo, Hamatomicho, 4−17 サン シテイ オーミ 302号';
+// Link direto para a ficha da barbearia no Google Maps (Place ID), em vez de uma busca pelo endereço
+const GOOGLE_MAPS_URL = 'https://www.google.com/maps/search/?api=1&query=Kaizen%20Barber%20Shop%20JP&query_place_id=ChIJK3sqddKZBGARMj0cl8DsQhw';
 const WHATSAPP_NUMERO = '818097242512'; // +81-80-9724-2512, só dígitos (formato exigido pelo wa.me)
 const INSTAGRAM_USUARIO = 'kaizenbarbershopjp';
 const TIKTOK_USUARIO = 'marco.kaizen';
@@ -2235,10 +2237,11 @@ function ClientePublico() {
                 <h3 style={{ color: '#d4af37', marginTop: 0, marginBottom: '12px' }}>Kaizen Barber Shop</h3>
                 <p style={{ margin: '0 0 12px 0', lineHeight: '1.6' }}>Aichi-Ken Anjo-Shi<br />Hamatomi-Cho 4-17<br />San City Oomy 302</p>
                 <p style={{ margin: '0 0 16px 0', lineHeight: '1.6', color: '#e8e8e8' }}>{ENDERECO_JAPONES}</p>
+                <p style={{ margin: '0 0 16px 0', lineHeight: '1.5', color: '#d4af37', fontSize: '14px' }}>📌 {t('endereco_referencia')}</p>
                 <p style={{ margin: '0 0 8px 0', color: '#999', fontSize: '12px' }}>{t('contato_titulo')}</p>
                 <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                   <a
-                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ENDERECO_JAPONES)}`}
+                    href={GOOGLE_MAPS_URL}
                     target="_blank"
                     rel="noreferrer"
                     style={botaoContatoStyle}
