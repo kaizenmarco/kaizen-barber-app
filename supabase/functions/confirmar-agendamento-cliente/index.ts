@@ -214,7 +214,7 @@ Deno.serve(async (req: Request) => {
       console.error("Agendamento não encontrado:", error);
       return json({ error: "agendamento não encontrado" }, 404);
     }
-    if (ag.status === "CANCELADO") return json({ ok: false, motivo: "cancelado" });
+    if (ag.status === "CANCELADO" && !apenas_canais) return json({ ok: false, motivo: "cancelado" });
     if (ag.confirmacao_enviada_em && !apenas_canais) return json({ ok: false, motivo: "ja_enviado" });
 
     const cliente = (ag as any).clientes ?? {};
