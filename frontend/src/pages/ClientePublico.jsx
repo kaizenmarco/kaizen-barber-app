@@ -1301,6 +1301,8 @@ function ClientePublico() {
             preco_final: precoFinal,
             observacoes: notas,
             token_verificacao: tokenVerificacao,
+            // Idioma da tela: a confirmação por WhatsApp/e-mail sai nele
+            idioma,
             // De onde veio (anúncio do Meta etc.) — vazio se não veio de link marcado
             ...dadosOrigemAnuncio(),
             vale_presente_codigo: valeAplicado?.codigo || null
@@ -1543,6 +1545,7 @@ function ClientePublico() {
       <div style={{ background: '#1a1a1a', minHeight: '100vh', paddingBottom: '40px' }}>
         <div style={{ background: '#166534', padding: '18px 20px', textAlign: 'center' }}>
           <p style={{ color: '#fff', fontWeight: 'bold', fontSize: '17px', margin: 0 }}>✅ {t('conf_titulo')}</p>
+          <p style={{ color: '#d1fae5', fontSize: '13px', margin: '6px 0 0 0' }}>📩 {t('conf_enviado_whatsapp')}</p>
         </div>
 
         <div style={{ maxWidth: '480px', margin: '30px auto', padding: '0 20px' }}>

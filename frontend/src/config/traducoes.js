@@ -30,6 +30,7 @@ const TEXTOS = {
     nav_meusAgendamentos: 'Meus Agendamentos',
 
     conf_titulo: 'Horário agendado com sucesso!',
+    conf_enviado_whatsapp: 'Também enviamos a confirmação para o seu WhatsApp e e-mail.',
     conf_profissional: 'Profissional:',
     conf_data: 'Data:',
     conf_horario: 'Horário:',
@@ -245,6 +246,7 @@ const TEXTOS = {
     nav_meusAgendamentos: 'My Appointments',
 
     conf_titulo: 'Appointment booked successfully!',
+    conf_enviado_whatsapp: 'We also sent the confirmation to your WhatsApp and email.',
     conf_profissional: 'Stylist:',
     conf_data: 'Date:',
     conf_horario: 'Time:',
@@ -460,6 +462,7 @@ const TEXTOS = {
     nav_meusAgendamentos: '予約管理',
 
     conf_titulo: 'ご予約が完了しました!',
+    conf_enviado_whatsapp: '予約確認をWhatsAppとメールにもお送りしました。',
     conf_profissional: '担当スタイリスト:',
     conf_data: '日付:',
     conf_horario: '時間:',
@@ -675,6 +678,7 @@ const TEXTOS = {
     nav_meusAgendamentos: 'Mis Turnos',
 
     conf_titulo: '¡Turno reservado con éxito!',
+    conf_enviado_whatsapp: 'También enviamos la confirmación a tu WhatsApp y correo.',
     conf_profissional: 'Profesional:',
     conf_data: 'Fecha:',
     conf_horario: 'Hora:',
