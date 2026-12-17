@@ -486,7 +486,13 @@ function ClientePublico() {
   }, []);
 
   const descontoPrimeiraVisitaAtivo = primeiraVisita && pctPrimeiraVisita > 0;
-  const precoPrimeiraVisita = (preco) => Math.max(0, Math.round(Number(preco || 0) * (100 - pctPrimeiraVisita) / 100));
+  // Arredonda para cima ao múltiplo de ¥500 (facilita o troco) — mesma regra
+  // do banco (private.preco_primeira_visita). Ex.: 40% -> Corte ¥2.500.
+  const precoPrimeiraVisita = (preco) => {
+    const cheio = Number(preco || 0);
+    const comDesconto = Math.round(cheio * (100 - pctPrimeiraVisita) / 100);
+    return Math.max(0, Math.min(cheio, Math.ceil(comDesconto / 500) * 500));
+  };
 
   const fecharPopupPrimeiraVisita = () => {
     setPopupPrimeiraVisita(false);
