@@ -111,6 +111,10 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
   // Assinaturas de pacote dos clientes (cartão, Stripe) — Venda de Pacotes
   const [assinaturasPacotes, setAssinaturasPacotes] = useState([]);
   const [carregandoAssinaturasPacotes, setCarregandoAssinaturasPacotes] = useState(false);
+  // Venda de pacote no balcão (dinheiro etc.) — RPC vender_pacote_balcao
+  const [vendaBalcao, setVendaBalcao] = useState(null); // null = fechado
+  const [clientesBusca, setClientesBusca] = useState([]);
+  const [salvandoVendaBalcao, setSalvandoVendaBalcao] = useState(false);
 
   // Promoções (pausáveis/retomáveis) têm sua própria tabela "promocoes" — o
   // preço/pontos-de-fidelidade são aplicados automaticamente pelo banco em
@@ -216,6 +220,56 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
     } finally {
       setCarregandoAssinaturasPacotes(false);
     }
+  };
+
+  const abrirVendaBalcao = () => {
+    setClientesBusca([]);
+    setVendaBalcao({ busca: '', cliente: null, pacoteId: meusPacotes.find(p => p.ativo)?.id || '', forma: 'dinheiro' });
+  };
+
+  const buscarClientesVenda = async (texto) => {
+    setVendaBalcao(prev => ({ ...prev, busca: texto, cliente: null }));
+    const termo = texto.trim();
+    if (termo.length < 2) { setClientesBusca([]); return; }
+    const digitos = termo.replace(/\D/g, '');
+    let consulta = supabase.from('clientes').select('id, nome, telefone').order('nome').limit(8);
+    consulta = digitos.length >= 4 && digitos.length === termo.replace(/[\s+-]/g, '').length
+      ? consulta.ilike('telefone', `%${digitos}%`)
+      : consulta.ilike('nome', `%${termo}%`);
+    const { data } = await consulta;
+    setClientesBusca(data || []);
+  };
+
+  const confirmarVendaBalcao = async () => {
+    if (!vendaBalcao?.cliente || !vendaBalcao.pacoteId) {
+      alert(t('cadastros.vendaBalcaoFaltaDados'));
+      return;
+    }
+    const pacote = meusPacotes.find(p => p.id === vendaBalcao.pacoteId);
+    if (!window.confirm(t('cadastros.vendaBalcaoConfirmar', {
+      cliente: vendaBalcao.cliente.nome, pacote: pacote?.nome || '', valor: `¥${Number(pacote?.preco || 0).toLocaleString('ja-JP')}`,
+    }))) return;
+    setSalvandoVendaBalcao(true);
+    try {
+      const { data, error } = await supabase.rpc('vender_pacote_balcao', {
+        p_cliente_id: vendaBalcao.cliente.id, p_pacote_id: vendaBalcao.pacoteId, p_forma: vendaBalcao.forma,
+      });
+      if (error) throw error;
+      alert(t('cadastros.vendaBalcaoOk', { inicio: dataCurta(data?.periodo_inicio), fim: dataCurta(data?.periodo_fim) }));
+      setVendaBalcao(null);
+      buscarAssinaturasPacotes();
+    } catch (error) {
+      alert(error.message?.includes('JA_ASSINA_NO_CARTAO') ? t('cadastros.vendaBalcaoJaCartao') : t('cadastros.erroSalvarPacote', { msg: error.message }));
+    } finally {
+      setSalvandoVendaBalcao(false);
+    }
+  };
+
+  const encerrarVendaBalcao = async (v) => {
+    if (!window.confirm(t('cadastros.vendaBalcaoEncerrarConfirmar', { cliente: v.cliente_nome }))) return;
+    const { error } = await supabase.rpc('encerrar_pacote_balcao', { p_id: v.id });
+    if (error) alert(t('cadastros.erroSalvarPacote', { msg: error.message }));
+    buscarAssinaturasPacotes();
   };
 
   const textoItensPacote = (pacoteId) => (itensPacotes[pacoteId] || [])
@@ -752,7 +806,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
 
       {tela === 'vendaPacotes' && (
         <>
-          <CabecalhoLista titulo={t('cadastros.pacotes.vendaPacotes')} aoVoltar={() => irPara('pacotesMenu')} />
+          <CabecalhoLista titulo={t('cadastros.pacotes.vendaPacotes')} aoVoltar={() => irPara('pacotesMenu')} aoAdicionar={abrirVendaBalcao} labelAdicionar={t('cadastros.vendaBalcaoTitulo')} />
           <BarraBusca valor={busca} onChange={setBusca} placeholder={t('cadastros.buscarPlaceholder')} />
           <p style={{ color: '#999', fontSize: '12px', margin: '0 0 10px', lineHeight: 1.45 }}>{t('cadastros.assinaturasPacoteAjuda')}</p>
           <div className="cadastros-lista-corpo">
@@ -769,7 +823,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
                 <div key={v.id} className="cadastros-item-linha">
                   <div className="cadastros-item-corpo">
                     <div className="cadastros-item-titulo">{v.cliente_nome}</div>
-                    <div className="cadastros-item-subtitulo">{v.pacote_nome} · ¥{Number(v.valor || 0).toLocaleString('ja-JP')}{v.intervalo_meses > 1 ? ` / ${v.intervalo_meses}m` : ' / m'}</div>
+                    <div className="cadastros-item-subtitulo">{v.pacote_nome} · ¥{Number(v.valor || 0).toLocaleString('ja-JP')}{v.intervalo_meses > 1 ? ` / ${v.intervalo_meses}m` : ' / m'} · {v.metodo_pagamento === 'cartao' ? `💳 ${t('cadastros.pagoCartaoApp')}` : `💵 ${t('cadastros.pagoBalcao')}`}</div>
                     <div className="cadastros-item-subtitulo" style={{ color: cor, fontWeight: 'bold' }}>{statusTexto}</div>
                     {v.status === 'ativa' && (
                       <div className="cadastros-item-subtitulo">
@@ -777,11 +831,75 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
                       </div>
                     )}
                   </div>
+                  {v.status === 'ativa' && v.metodo_pagamento !== 'cartao' && (
+                    <div className="cadastros-item-acoes">
+                      <button type="button" className="btn-delete" title={t('cadastros.vendaBalcaoEncerrar')} onClick={() => encerrarVendaBalcao(v)}>✖️</button>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         </>
+      )}
+
+      {vendaBalcao && (
+        <div
+          onClick={() => setVendaBalcao(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '20px', paddingTop: 'calc(20px + env(safe-area-inset-top))', overflowY: 'auto' }}
+        >
+          <div onClick={(e) => e.stopPropagation()} style={{ background: '#2d2d2d', border: '1px solid #d4af37', borderRadius: '10px', padding: '24px', maxWidth: '460px', width: '100%' }}>
+            <h3 style={{ color: '#d4af37', margin: '0 0 6px' }}>💵 {t('cadastros.vendaBalcaoTitulo')}</h3>
+            <p style={{ color: '#999', fontSize: '12px', margin: '0 0 14px', lineHeight: 1.45 }}>{t('cadastros.vendaBalcaoAjuda')}</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {vendaBalcao.cliente ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px', border: '1px solid #4ade80', borderRadius: '4px', color: '#e8e8e8', fontSize: '14px' }}>
+                  <span>👤 {vendaBalcao.cliente.nome} <span style={{ color: '#999', fontSize: '12px' }}>{vendaBalcao.cliente.telefone || ''}</span></span>
+                  <button type="button" onClick={() => setVendaBalcao(prev => ({ ...prev, cliente: null }))} style={{ background: 'transparent', border: 'none', color: '#999', cursor: 'pointer' }}>✕</button>
+                </div>
+              ) : (
+                <div>
+                  <input
+                    type="text" autoFocus placeholder={t('cadastros.vendaBalcaoBuscarCliente')}
+                    value={vendaBalcao.busca} onChange={(e) => buscarClientesVenda(e.target.value)}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
+                  />
+                  {clientesBusca.map(c => (
+                    <div key={c.id} onClick={() => setVendaBalcao(prev => ({ ...prev, cliente: c }))} style={{ padding: '8px 10px', borderBottom: '1px solid #404040', color: '#e8e8e8', fontSize: '13px', cursor: 'pointer' }}>
+                      {c.nome} <span style={{ color: '#999' }}>{c.telefone || ''}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <select
+                value={vendaBalcao.pacoteId} onChange={(e) => setVendaBalcao(prev => ({ ...prev, pacoteId: e.target.value }))}
+                style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
+              >
+                {meusPacotes.filter(p => p.ativo).map(p => (
+                  <option key={p.id} value={p.id}>{p.nome} — ¥{Number(p.preco || 0).toLocaleString('ja-JP')}</option>
+                ))}
+              </select>
+              <select
+                value={vendaBalcao.forma} onChange={(e) => setVendaBalcao(prev => ({ ...prev, forma: e.target.value }))}
+                style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
+              >
+                <option value="dinheiro">💵 {t('cadastros.formaDinheiro')}</option>
+                <option value="paypay">📱 PayPay</option>
+                <option value="cartao_maquina">💳 {t('cadastros.formaCartaoMaquina')}</option>
+                <option value="outro">{t('cadastros.formaOutro')}</option>
+              </select>
+              <button
+                type="button" onClick={confirmarVendaBalcao} disabled={salvandoVendaBalcao}
+                style={{ background: '#d4af37', color: '#1a1a1a', border: 'none', borderRadius: '6px', padding: '12px', fontWeight: 'bold', fontSize: '15px', cursor: salvandoVendaBalcao ? 'wait' : 'pointer' }}
+              >
+                {salvandoVendaBalcao ? '⏳' : `✅ ${t('cadastros.vendaBalcaoBotao')}`}
+              </button>
+              <button type="button" onClick={() => setVendaBalcao(null)} style={{ background: 'transparent', color: '#999', border: 'none', padding: '6px', cursor: 'pointer' }}>
+                {t('comum.cancelar')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {modalAberto && (

@@ -345,3 +345,17 @@ end $$;
 select cron.unschedule('sincronizar-pacotes-assinatura')
  where exists (select 1 from cron.job where jobname = 'sincronizar-pacotes-assinatura');
 select cron.schedule('sincronizar-pacotes-assinatura', '7 * * * *', $$select private.sincronizar_pacotes_assinatura()$$);
+
+-- ---------------------------------------------------------------------------
+-- Aplicado depois (migrações pacotes_venda_balcao e meus_pacotes_metodo):
+--   * public.vender_pacote_balcao(cliente, pacote, forma, registrar_caixa):
+--     venda em dinheiro/PayPay/maquininha no Admin. Libera 1 período (emenda
+--     no fim do período atual, se ainda houver) e lança a entrada no caixa.
+--   * public.encerrar_pacote_balcao(id): encerra venda lançada por engano.
+--   * private.sincronizar_pacotes_assinatura também encerra os períodos de
+--     balcão vencidos.
+--   * meus_pacotes devolve metodo_pagamento.
+--   * Combo: Corte x2 + Corte e Barba x2 (planos_assinatura "Plano Mensal"
+--     desativado; a aba antiga "Assinatura" saiu do app).
+-- Ver o SQL completo no histórico de migrações do Supabase.
+-- ---------------------------------------------------------------------------

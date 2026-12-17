@@ -336,7 +336,7 @@ export default function PacotesAssinatura({ pacotes, idioma, whatsappNumero, onA
                 <strong style={{ color: '#d4af37', fontSize: '15px' }}>{a.pacote_nome}</strong>
                 <p style={{ margin: '6px 0', color: a.status === 'ativa' ? '#4ade80' : '#f87171', fontSize: '13px', fontWeight: 'bold' }}>
                   {a.status === 'ativa' ? tp('ativo') : tp('inadimplente')}
-                  {a.status === 'ativa' && a.periodo_fim && ' · ' + (a.cancela_no_fim ? tp('vale_ate', { data: formatarData(a.periodo_fim) }) : tp('renova_em', { data: formatarData(a.periodo_fim) }))}
+                  {a.status === 'ativa' && a.periodo_fim && ' · ' + (a.metodo_pagamento && a.metodo_pagamento !== 'cartao' ? tp('balcao_ate', { data: formatarData(a.periodo_fim) }) : a.cancela_no_fim ? tp('vale_ate', { data: formatarData(a.periodo_fim) }) : tp('renova_em', { data: formatarData(a.periodo_fim) }))}
                 </p>
                 {a.periodo_inicio && (
                   <p style={{ margin: '0 0 6px', color: '#999', fontSize: '12px' }}>{tp('periodo', { inicio: formatarData(a.periodo_inicio), fim: formatarData(a.periodo_fim) })}</p>

@@ -235,10 +235,12 @@ function ClientePublico() {
   // Permite abrir o site direto numa aba específica via link/QR code, ex:
   // app.kaizenbarbershop.com/?aba=agendar — usado no QR code impresso na
   // barbearia, pra cair direto na tela de agendar em vez da de serviços.
-  const ABAS_VALIDAS = ['servicos', 'pacotes', 'agendar', 'meusAgendamentos', 'endereco', 'profissionais', 'fidelidade', 'assinatura', 'avaliacoes'];
+  const ABAS_VALIDAS = ['servicos', 'pacotes', 'agendar', 'meusAgendamentos', 'endereco', 'profissionais', 'fidelidade', 'avaliacoes'];
   const [abaAtiva, setAbaAtiva] = useState(() => {
     if (typeof window === 'undefined') return 'servicos';
-    const abaUrl = new URLSearchParams(window.location.search).get('aba');
+    const abaPedida = new URLSearchParams(window.location.search).get('aba');
+    // A antiga aba "Assinatura" virou a de Pacotes (assinatura mensal no cartão)
+    const abaUrl = abaPedida === 'assinatura' ? 'pacotes' : abaPedida;
     return ABAS_VALIDAS.includes(abaUrl) ? abaUrl : 'servicos';
   });
   const [agendamentoConfirmado, setAgendamentoConfirmado] = useState(null);
@@ -1986,7 +1988,6 @@ function ClientePublico() {
           { id: 'endereco', label: `📍 ${t('nav_endereco')}` },
           { id: 'profissionais', label: `👥 ${t('nav_profissionais')}` },
           { id: 'fidelidade', label: `🎁 ${t('nav_fidelidade')}` },
-          { id: 'assinatura', label: `💳 ${t('nav_assinatura')}` },
           { id: 'avaliacoes', label: `★ ${t('nav_avaliacoes')}` },
         ].map((aba) => (
           <button
