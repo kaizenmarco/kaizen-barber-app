@@ -147,15 +147,22 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     const servicoInfo = SERVICOS.find(s => s.uuid === item.servicoId);
     const sugestaoCheia = item.valor > 0 ? item.valor : (servicoInfo?.preco ?? 0);
     const coberturaAssinatura = item.origemPagamento === 'assinatura';
+    // Pacote por assinatura: o banco já gravou o valor a cobrar (¥0 ou só a
+    // diferença do serviço maior) — ver trg_zzzz_pacote_assinatura.
+    const coberturaPacote = item.origemPagamento === 'pacote';
     // O banco já grava o agendamento com os 15% (preço normal × 0,85); aqui
     // só garante que não desconta duas vezes.
     const precoComRecorrencia = Math.round((servicoInfo?.preco || sugestaoCheia) * 0.85);
-    const sugestao = coberturaAssinatura
+    const sugestao = coberturaPacote
+      ? Math.max(0, Number(item.valor) || 0)
+      : coberturaAssinatura
       ? 0
       : item.elegivelDescontoRecorrencia
         ? (item.valor > 0 ? Math.min(item.valor, precoComRecorrencia) : precoComRecorrencia)
         : sugestaoCheia;
-    const chavePrompt = coberturaAssinatura
+    const chavePrompt = coberturaPacote
+      ? 'comandas.fecharPromptPacote'
+      : coberturaAssinatura
       ? 'comandas.fecharPromptAssinatura'
       : item.elegivelDescontoRecorrencia
         ? 'comandas.fecharPromptComDesconto'
@@ -177,7 +184,9 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
         .update({
           status: 'REALIZADO',
           preco_final: valor,
-          ...(coberturaAssinatura
+          ...(coberturaPacote
+            ? {}
+            : coberturaAssinatura
             ? { observacoes: '[COBERTO POR ASSINATURA]' }
             : item.elegivelDescontoRecorrencia
               ? { observacoes: '[DESCONTO RECORRÊNCIA 15%]' }
@@ -355,7 +364,11 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
                     <td>{item.hora}</td>
                     <td>
                       {item.cliente}
-                      {item.origemPagamento === 'assinatura' ? (
+                      {item.origemPagamento === 'pacote' ? (
+                        <span title={t('comandas.pacoteBadgeTitulo')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
+                          📦 {t('comandas.pacoteBadgeTexto')}
+                        </span>
+                      ) : item.origemPagamento === 'assinatura' ? (
                         <span title={t('comandas.coberturaAssinaturaBadge')} style={{ marginLeft: '6px', color: '#60a5fa', fontSize: '11px', fontWeight: 'bold' }}>
                           💳 {t('comandas.assinaturaBadgeTexto')}
                         </span>
@@ -458,7 +471,11 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
                     <td>{item.hora}</td>
                     <td>
                       {item.cliente}
-                      {item.origemPagamento === 'assinatura' ? (
+                      {item.origemPagamento === 'pacote' ? (
+                        <span title={t('comandas.pacoteBadgeTitulo')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
+                          📦 {t('comandas.pacoteBadgeTexto')}
+                        </span>
+                      ) : item.origemPagamento === 'assinatura' ? (
                         <span title={t('comandas.coberturaAssinaturaBadge')} style={{ marginLeft: '6px', color: '#60a5fa', fontSize: '11px', fontWeight: 'bold' }}>
                           💳 {t('comandas.assinaturaBadgeTexto')}
                         </span>

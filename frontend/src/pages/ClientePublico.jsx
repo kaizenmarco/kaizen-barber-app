@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { FaWhatsapp, FaInstagram, FaTiktok } from 'react-icons/fa';
 import { supabase } from '../supabaseClient';
 import { obterTokenRecaptcha } from '../config/recaptcha';
+import PacotesAssinatura from '../components/PacotesAssinatura';
+import { coberturaPacote, tPacotes } from '../config/traducoesPacotes';
 import {
   getSlotsLivresNoDia,
   paraMinutos,
@@ -233,7 +235,7 @@ function ClientePublico() {
   // Permite abrir o site direto numa aba específica via link/QR code, ex:
   // app.kaizenbarbershop.com/?aba=agendar — usado no QR code impresso na
   // barbearia, pra cair direto na tela de agendar em vez da de serviços.
-  const ABAS_VALIDAS = ['servicos', 'agendar', 'meusAgendamentos', 'endereco', 'profissionais', 'fidelidade', 'assinatura', 'avaliacoes'];
+  const ABAS_VALIDAS = ['servicos', 'pacotes', 'agendar', 'meusAgendamentos', 'endereco', 'profissionais', 'fidelidade', 'assinatura', 'avaliacoes'];
   const [abaAtiva, setAbaAtiva] = useState(() => {
     if (typeof window === 'undefined') return 'servicos';
     const abaUrl = new URLSearchParams(window.location.search).get('aba');
@@ -382,6 +384,15 @@ function ClientePublico() {
   useEffect(() => {
     buscarPacotesAtivos().then(setPacotes);
   }, []);
+  // Pacotes que o cliente assina (com o comprovante do SMS deste aparelho):
+  // usados para mostrar o preço com o pacote na hora de agendar. Quem aplica
+  // de verdade é o banco (trigger trg_zzzz_pacote_assinatura).
+  const [assinaturasPacote, setAssinaturasPacote] = useState([]);
+  const carregarMeusPacotes = async (token) => {
+    if (!token) { setAssinaturasPacote([]); return; }
+    const { data } = await supabase.rpc('meus_pacotes', { p_token: token });
+    setAssinaturasPacote(data?.assinaturas || []);
+  };
 
   // Planos de assinatura recorrente cadastrados pelo Admin em "Planos".
   // Só os ativos (ver policy publico_le_planos) aparecem aqui.
@@ -589,7 +600,10 @@ function ClientePublico() {
 
   useEffect(() => {
     const v = lerVerificacaoLocal();
-    if (v?.token && new Date(v.expira_em).getTime() > Date.now()) carregarPrecosEspeciais(v.token);
+    if (v?.token && new Date(v.expira_em).getTime() > Date.now()) {
+      carregarPrecosEspeciais(v.token);
+      carregarMeusPacotes(v.token);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -975,6 +989,16 @@ function ClientePublico() {
     });
   };
 
+  // Pacote por assinatura que cobre o serviço/data escolhidos (ou null).
+  const coberturaPacoteAtual = () => {
+    if (valeAplicado || !dadosAgendamento.servico || !dadosAgendamento.data) return null;
+    if (nomeAtendido.trim()) return null;
+    const servico = servicos.find(s => s.nome === dadosAgendamento.servico);
+    if (!servico) return null;
+    return coberturaPacote(assinaturasPacote, servico, dadosAgendamento.data,
+      (id) => servicos.find(s => s.uuid === id)?.preco);
+  };
+
   const calcularPrecoFinal = () => {
     if (!dadosAgendamento.servico) return 0;
     const servico = servicos.find(s => s.nome === dadosAgendamento.servico);
@@ -983,6 +1007,8 @@ function ClientePublico() {
     if (valeAplicado) {
       return Math.max(0, preco - Number(valeAplicado.valor || 0));
     }
+    const pacote = coberturaPacoteAtual();
+    if (pacote) return pacote.preco;
     const especial = precosEspeciais[servico.uuid]?.preco;
     const promo = promocaoDoAgendamentoAtual();
     if (promo) {
@@ -1003,7 +1029,7 @@ function ClientePublico() {
   // trigger que confere se a pessoa tem direito e aplica o desconto.
   const calcularPrecoExibido = () => {
     const base = calcularPrecoFinal();
-    if (valeAplicado) return base;
+    if (valeAplicado || coberturaPacoteAtual()) return base;
     if (!descontoPrimeiraVisitaAtivo || !servicoSelecionadoInfo) return base;
     return Math.min(base, precoPrimeiraVisita(servicoSelecionadoInfo.preco));
   };
@@ -1122,6 +1148,7 @@ function ClientePublico() {
       verificacaoSessaoRef.current = verificacao;
       salvarVerificacaoLocal(verificacao);
       carregarPrecosEspeciais(data.token);
+      carregarMeusPacotes(data.token);
       setEtapaSms('form');
       setCodigoSms('');
     } finally {
@@ -2070,69 +2097,12 @@ function ClientePublico() {
             {pacotes.length === 0 ? (
               <p style={{ color: '#999' }}>{t('pacotes_nenhum')}</p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                {pacotes.map((pacote) => (
-                  <div
-                    key={pacote.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '16px',
-                      border: '1px solid #d4af37',
-                      borderRadius: '10px',
-                      background: '#2d2d2d',
-                      padding: '14px',
-                      flexWrap: 'wrap'
-                    }}
-                  >
-                    <img
-                      src={pacote.imagem || '/images/servico_corte.jpg'}
-                      alt={pacote.nome}
-                      style={{ width: '92px', height: '92px', objectFit: 'cover', borderRadius: '8px', flexShrink: 0 }}
-                    />
-
-                    <div style={{ flex: '1 1 220px', minWidth: 0 }}>
-                      <h3 style={{ color: '#d4af37', margin: '0 0 6px 0', fontSize: '16px', letterSpacing: '0.3px' }}>
-                        {pacote.nome.toUpperCase()}
-                      </h3>
-                      {pacote.descricao && (
-                        <p style={{ color: '#ccc', fontSize: '13px', margin: '0 0 6px 0' }}>{pacote.descricao}</p>
-                      )}
-                      <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <span style={{ color: '#d4af37', fontWeight: 'bold', fontSize: '16px' }}>{formatarPreco(pacote.preco)}</span>
-                        <span style={{ color: '#999', fontSize: '13px' }}>
-                          {pacote.quantidadeSessoes == null
-                            ? `♾️ ${t('pacotes_sessoesIlimitadas')}`
-                            : `🔁 ${t('pacotes_sessoes', { n: pacote.quantidadeSessoes })}`}
-                        </span>
-                        <span style={{ color: '#999', fontSize: '13px' }}>⏳ {t('pacotes_validade', { n: pacote.validadeDias })}</span>
-                      </div>
-                    </div>
-
-                    <a
-                      href={`https://wa.me/${WHATSAPP_NUMERO}?text=${encodeURIComponent(t('pacotes_mensagemWhatsapp', { nome: pacote.nome }))}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{
-                        background: '#25D366',
-                        color: '#fff',
-                        border: 'none',
-                        padding: '12px 22px',
-                        borderRadius: '6px',
-                        fontWeight: 'bold',
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                        textDecoration: 'none',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px'
-                      }}
-                    >
-                      <FaWhatsapp /> {t('pacotes_tenhoInteresse')}
-                    </a>
-                  </div>
-                ))}
-              </div>
+              <PacotesAssinatura
+                pacotes={pacotes}
+                idioma={idioma}
+                whatsappNumero={WHATSAPP_NUMERO}
+                onAssinaturas={setAssinaturasPacote}
+              />
             )}
           </section>
         )}
@@ -2839,12 +2809,17 @@ function ClientePublico() {
                   {descricaoValeAplicado()} · {calcularPrecoFinal() > 0 ? tv('reserva_diferenca', { valor: formatarPreco(calcularPrecoFinal()) }) : tv('reserva_coberto')}
                 </p>
               )}
-              {!valeAplicado && servicoSelecionadoInfo && precosEspeciais[servicoSelecionadoInfo.uuid] && (
+              {coberturaPacoteAtual() && (
+                <p style={{ margin: '6px 0 0 0', color: '#4ade80', fontSize: '12px', fontWeight: 'bold' }}>
+                  {tPacotes(idioma, coberturaPacoteAtual().preco > 0 ? 'banner_reserva_dif' : 'banner_reserva', { nome: coberturaPacoteAtual().pacoteNome })}
+                </p>
+              )}
+              {!valeAplicado && !coberturaPacoteAtual() && servicoSelecionadoInfo && precosEspeciais[servicoSelecionadoInfo.uuid] && (
                 <p style={{ margin: '6px 0 0 0', color: '#d4af37', fontSize: '12px', fontWeight: 'bold' }}>
                   💎 {t('preco_especial_tag')}
                 </p>
               )}
-              {!valeAplicado && promocaoDoAgendamentoAtual() && calcularPrecoExibido() === calcularPrecoFinal() && (
+              {!valeAplicado && !coberturaPacoteAtual() && promocaoDoAgendamentoAtual() && calcularPrecoExibido() === calcularPrecoFinal() && (
                 <p style={{ margin: '6px 0 0 0', color: '#4ade80', fontSize: '12px', fontWeight: 'bold' }}>
                   🏷️ {t('modal_promocao_aplicada', { nome: promocaoDoAgendamentoAtual().nome })}
                 </p>

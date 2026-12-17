@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient';
 import { IDIOMA_ADMIN_PADRAO, traduzirAdmin } from '../config/traducoesAdmin';
-import { VENDAS_PACOTES_MOCK } from '../data/cadastrosMockData';
 import { formatarDiasSemanaPt } from '../config/promocoes';
 
 const DIAS_SEMANA_OPCOES = [0, 1, 2, 3, 4, 5, 6]; // 0=domingo..6=sábado (extract(dow) do Postgres)
@@ -107,7 +106,11 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
   const [carregandoMeusPacotes, setCarregandoMeusPacotes] = useState(true);
   const [salvandoPacote, setSalvandoPacote] = useState(false);
 
-  const [vendasPacotes, setVendasPacotes] = useState(VENDAS_PACOTES_MOCK);
+  // Serviços incluídos em cada pacote (pacote_itens): { [pacoteId]: [{ servicoId, quantidade }] }
+  const [itensPacotes, setItensPacotes] = useState({});
+  // Assinaturas de pacote dos clientes (cartão, Stripe) — Venda de Pacotes
+  const [assinaturasPacotes, setAssinaturasPacotes] = useState([]);
+  const [carregandoAssinaturasPacotes, setCarregandoAssinaturasPacotes] = useState(false);
 
   // Promoções (pausáveis/retomáveis) têm sua própria tabela "promocoes" — o
   // preço/pontos-de-fidelidade são aplicados automaticamente pelo banco em
@@ -179,6 +182,12 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
         .eq('eh_pacote', true)
         .order('nome');
       if (error) throw error;
+      const { data: itens } = await supabase.from('pacote_itens').select('pacote_id, servico_id, quantidade');
+      const mapa = {};
+      (itens || []).forEach(i => {
+        (mapa[i.pacote_id] = mapa[i.pacote_id] || []).push({ servicoId: i.servico_id, quantidade: i.quantidade });
+      });
+      setItensPacotes(mapa);
       setMeusPacotes((data || []).map(row => ({
         id: row.id,
         nome: row.nome,
@@ -195,6 +204,23 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
       setCarregandoMeusPacotes(false);
     }
   };
+
+  const buscarAssinaturasPacotes = async () => {
+    setCarregandoAssinaturasPacotes(true);
+    try {
+      const { data, error } = await supabase.rpc('pacotes_assinaturas_admin');
+      if (error) throw error;
+      setAssinaturasPacotes(data || []);
+    } catch (error) {
+      alert(t('cadastros.erroCarregarPacotes', { msg: error.message }));
+    } finally {
+      setCarregandoAssinaturasPacotes(false);
+    }
+  };
+
+  const textoItensPacote = (pacoteId) => (itensPacotes[pacoteId] || [])
+    .map(i => `${servicos.find(sv => sv.id === i.servicoId)?.nome || '?'} ${i.quantidade == null ? `(${t('cadastros.ilimitado')})` : `${i.quantidade}x`}`)
+    .join(' + ');
 
   const buscarPromocoesAdmin = async () => {
     setCarregandoPromocoes(true);
@@ -237,6 +263,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
   const irPara = (novaTela) => {
     setTela(novaTela);
     setBusca('');
+    if (novaTela === 'vendaPacotes') buscarAssinaturasPacotes();
   };
 
   const fecharModal = () => {
@@ -254,9 +281,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
     } else if (tela === 'produtos') {
       setFormModal({ nome: '', descricao: '', preco: '', estoque: '', ativo: true, imagemUrl: '', imagemArquivo: null, imagemPreview: '' });
     } else if (tela === 'meusPacotes') {
-      setFormModal({ nome: '', descricao: '', preco: '', quantidadeSessoes: '', validadeDias: '', ativo: true, imagemUrl: '', imagemArquivo: null, imagemPreview: '' });
-    } else if (tela === 'vendaPacotes') {
-      setFormModal({ cliente: '', pacote: meusPacotes[0]?.nome || '', dataVenda: new Date().toISOString().split('T')[0], sessoesRestantes: '' });
+      setFormModal({ nome: '', descricao: '', preco: '', quantidadeSessoes: '', validadeDias: '30', itens: {}, ativo: true, imagemUrl: '', imagemArquivo: null, imagemPreview: '' });
     } else if (tela === 'promocoes') {
       setFormModal({
         nome: '', descricao: '', servicoIds: [], tipoDesconto: 'preco_fixo', valorDesconto: '',
@@ -280,6 +305,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
         estoque: item.estoque != null ? String(item.estoque) : '',
         quantidadeSessoes: item.quantidadeSessoes == null ? '' : String(item.quantidadeSessoes),
         validadeDias: item.validadeDias != null ? String(item.validadeDias) : '',
+        itens: Object.fromEntries((itensPacotes[item.id] || []).map(i => [i.servicoId, i.quantidade == null ? '' : String(i.quantidade)])),
         ativo: item.ativo !== false,
         imagemUrl: item.imagemUrl || '',
         imagemArquivo: null,
@@ -393,22 +419,40 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
     setSalvandoPacote(true);
     try {
       const imagemUrl = await enviarImagemSeHouver('servicos-imagens', 'pacote');
+      // Serviços incluídos: quantidade em branco = ilimitado. O total de
+      // sessões mostrado no app sai da soma (ilimitado se algum for).
+      const itens = Object.entries(formModal.itens || {}).map(([servicoId, qtd]) => ({
+        servico_id: servicoId,
+        quantidade: qtd === '' || qtd == null ? null : Math.max(1, parseInt(qtd, 10) || 1),
+      }));
+      const totalSessoes = itens.length === 0 || itens.some(i => i.quantidade == null)
+        ? null
+        : itens.reduce((acc, i) => acc + i.quantidade, 0);
       const payload = {
         nome: formModal.nome.trim(),
         descricao: formModal.descricao || null,
         preco: Number(formModal.preco) || 0,
-        quantidade_sessoes: formModal.quantidadeSessoes === '' ? null : Number(formModal.quantidadeSessoes),
-        validade_dias: Number(formModal.validadeDias) || 0,
+        quantidade_sessoes: itens.length ? totalSessoes : (formModal.quantidadeSessoes === '' ? null : Number(formModal.quantidadeSessoes)),
+        validade_dias: Number(formModal.validadeDias) || 30,
         imagem_url: imagemUrl,
         ativo: formModal.ativo !== false
       };
 
+      let pacoteId = itemEditando?.id;
       if (itemEditando) {
         const { error } = await supabase.from('servicos').update(payload).eq('id', itemEditando.id);
         if (error) throw error;
       } else {
-        const { error } = await supabase.from('servicos').insert([{ ...payload, eh_pacote: true, preco_minimo: payload.preco }]);
+        const { data: novo, error } = await supabase.from('servicos').insert([{ ...payload, eh_pacote: true, preco_minimo: payload.preco }]).select('id').single();
         if (error) throw error;
+        pacoteId = novo.id;
+      }
+
+      const { error: erroDel } = await supabase.from('pacote_itens').delete().eq('pacote_id', pacoteId);
+      if (erroDel) throw erroDel;
+      if (itens.length) {
+        const { error: erroIns } = await supabase.from('pacote_itens').insert(itens.map(i => ({ ...i, pacote_id: pacoteId })));
+        if (erroIns) throw erroIns;
       }
 
       alert(t('cadastros.pacoteSalvo'));
@@ -531,29 +575,6 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
     if (tela === 'meusPacotes') { salvarModalPacote(); return; }
     if (tela === 'promocoes') { salvarModalPromocao(); return; }
 
-    if (tela === 'vendaPacotes') {
-      if (!formModal.cliente?.trim() || !formModal.pacote) {
-        alert(t('cadastros.nomeObrigatorio'));
-        return;
-      }
-      const item = {
-        id: itemEditando?.id || `v${Date.now()}`,
-        cliente: formModal.cliente.trim(),
-        pacote: formModal.pacote,
-        dataVenda: formModal.dataVenda || new Date().toISOString().split('T')[0],
-        sessoesRestantes: formModal.sessoesRestantes === '' ? null : Number(formModal.sessoesRestantes)
-      };
-      setVendasPacotes(prev => itemEditando ? prev.map(v => (v.id === item.id ? item : v)) : [item, ...prev]);
-      fecharModal();
-    }
-  };
-
-  // Serviços, Produtos e Meus Pacotes não são removidos de verdade daqui
-  // (ver toggleAtivoServico/Produto/Pacote) — isso só se aplica a Venda de
-  // Pacotes, que ainda é mockada/local.
-  const deletarItem = (id) => {
-    if (!window.confirm(t('cadastros.confirmarRemover'))) return;
-    if (tela === 'vendaPacotes') setVendasPacotes(prev => prev.filter(v => v.id !== id));
   };
 
   const buscaLower = busca.trim().toLowerCase();
@@ -561,9 +582,10 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
   const produtosFiltrados = produtos.filter(p => p.nome.toLowerCase().includes(buscaLower));
   const meusPacotesFiltrados = meusPacotes.filter(p => p.nome.toLowerCase().includes(buscaLower));
   const promocoesFiltradas = promocoes.filter(p => p.nome.toLowerCase().includes(buscaLower));
-  const vendasPacotesFiltradas = vendasPacotes.filter(v =>
-    v.cliente.toLowerCase().includes(buscaLower) || v.pacote.toLowerCase().includes(buscaLower)
+  const assinaturasPacotesFiltradas = assinaturasPacotes.filter(v =>
+    (v.cliente_nome || '').toLowerCase().includes(buscaLower) || (v.pacote_nome || '').toLowerCase().includes(buscaLower)
   );
+  const dataCurta = (iso) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString(idioma === 'ja' ? 'ja-JP' : idioma === 'en' ? 'en-US' : 'pt-BR') : '');
 
   return (
     <div className="page-container">
@@ -681,7 +703,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
               <ItemLista
                 key={p.id}
                 titulo={p.nome}
-                linha2={`${p.descricao}${p.descricao ? ' · ' : ''}${p.quantidadeSessoes == null ? t('cadastros.sessoesIlimitadas') : t('cadastros.sessoesRestantesLabel', { n: p.quantidadeSessoes })} · ${t('cadastros.validadeDiasLabel', { n: p.validadeDias })}${!p.ativo ? ` · ${t('cadastros.inativo')}` : ''}`}
+                linha2={`${textoItensPacote(p.id) || (p.quantidadeSessoes == null ? t('cadastros.sessoesIlimitadas') : t('cadastros.sessoesRestantesLabel', { n: p.quantidadeSessoes }))} · ${t('cadastros.cobrancaCadaDias', { n: p.validadeDias })}${!p.ativo ? ` · ${t('cadastros.inativo')}` : ''}`}
                 preco={p.preco}
                 imagemUrl={p.imagemUrl}
                 onEditar={() => abrirEditar(p)}
@@ -730,25 +752,34 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
 
       {tela === 'vendaPacotes' && (
         <>
-          <CabecalhoLista titulo={t('cadastros.pacotes.vendaPacotes')} aoVoltar={() => irPara('pacotesMenu')} aoAdicionar={abrirNovo} labelAdicionar={t('cadastros.registrarVenda')} />
+          <CabecalhoLista titulo={t('cadastros.pacotes.vendaPacotes')} aoVoltar={() => irPara('pacotesMenu')} />
           <BarraBusca valor={busca} onChange={setBusca} placeholder={t('cadastros.buscarPlaceholder')} />
+          <p style={{ color: '#999', fontSize: '12px', margin: '0 0 10px', lineHeight: 1.45 }}>{t('cadastros.assinaturasPacoteAjuda')}</p>
           <div className="cadastros-lista-corpo">
-            {vendasPacotesFiltradas.length === 0 ? (
-              <p className="cadastros-vazio">{t('cadastros.nenhumEncontrado')}</p>
-            ) : vendasPacotesFiltradas.map(v => (
-              <ItemLista
-                key={v.id}
-                titulo={v.cliente}
-                linha2={`${v.pacote} · ${new Date(`${v.dataVenda}T00:00:00`).toLocaleDateString('pt-BR')}`}
-                badge={
-                  <span className="cadastros-badge-estoque">
-                    {v.sessoesRestantes == null ? t('cadastros.sessoesIlimitadas') : t('cadastros.sessoesRestantesLabel', { n: v.sessoesRestantes })}
-                  </span>
-                }
-                onEditar={() => abrirEditar(v)}
-                onDeletar={() => deletarItem(v.id)}
-              />
-            ))}
+            {carregandoAssinaturasPacotes ? (
+              <p className="cadastros-vazio">⏳</p>
+            ) : assinaturasPacotesFiltradas.length === 0 ? (
+              <p className="cadastros-vazio">{t('cadastros.nenhumaAssinaturaPacote')}</p>
+            ) : assinaturasPacotesFiltradas.map(v => {
+              const cor = v.status === 'ativa' ? (v.cancela_no_fim ? '#d4af37' : '#4ade80') : v.status === 'inadimplente' ? '#f87171' : '#999';
+              const statusTexto = v.status === 'ativa'
+                ? (v.cancela_no_fim ? t('cadastros.assinaturaPacoteCancelando', { data: dataCurta(v.periodo_fim) }) : t('cadastros.assinaturaPacoteAtiva', { data: dataCurta(v.periodo_fim) }))
+                : t(`cadastros.assinaturaPacoteStatus_${v.status}`);
+              return (
+                <div key={v.id} className="cadastros-item-linha">
+                  <div className="cadastros-item-corpo">
+                    <div className="cadastros-item-titulo">{v.cliente_nome}</div>
+                    <div className="cadastros-item-subtitulo">{v.pacote_nome} · ¥{Number(v.valor || 0).toLocaleString('ja-JP')}{v.intervalo_meses > 1 ? ` / ${v.intervalo_meses}m` : ' / m'}</div>
+                    <div className="cadastros-item-subtitulo" style={{ color: cor, fontWeight: 'bold' }}>{statusTexto}</div>
+                    {v.status === 'ativa' && (
+                      <div className="cadastros-item-subtitulo">
+                        {dataCurta(v.periodo_inicio)} – {dataCurta(v.periodo_fim)} · {(v.itens || []).map(i => `${i.servico_nome} ${i.quantidade == null ? `${i.usados}/∞` : `${i.usados}/${i.quantidade}`}`).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </>
       )}
@@ -782,32 +813,7 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {tela === 'vendaPacotes' ? (
-                <>
-                  <input
-                    type="text" placeholder={t('cadastros.clienteCampo')}
-                    value={formModal.cliente || ''} onChange={(e) => setFormModal(prev => ({ ...prev, cliente: e.target.value }))}
-                    style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
-                  />
-                  <select
-                    value={formModal.pacote || ''} onChange={(e) => setFormModal(prev => ({ ...prev, pacote: e.target.value }))}
-                    style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
-                  >
-                    {meusPacotes.map(p => <option key={p.id} value={p.nome}>{p.nome}</option>)}
-                  </select>
-                  <div className="campo-data-wrapper">
-                    <input
-                      type="date" value={formModal.dataVenda || ''} onChange={(e) => setFormModal(prev => ({ ...prev, dataVenda: e.target.value }))}
-                      style={{ width: '100%', padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px', paddingRight: '34px' }}
-                    />
-                  </div>
-                  <input
-                    type="number" placeholder={t('cadastros.sessoesRestantesCampo')}
-                    value={formModal.sessoesRestantes ?? ''} onChange={(e) => setFormModal(prev => ({ ...prev, sessoesRestantes: e.target.value }))}
-                    style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
-                  />
-                </>
-              ) : tela === 'promocoes' ? (
+              {tela === 'promocoes' ? (
                 <>
                   <input
                     type="text" placeholder={t('cadastros.nomeCampo')}
@@ -989,16 +995,45 @@ function Cadastros({ t: tProp, idioma: idiomaProp }) {
                   )}
                   {tela === 'meusPacotes' && (
                     <>
-                      <input
-                        type="number" placeholder={t('cadastros.sessoesCampo')}
-                        value={formModal.quantidadeSessoes ?? ''} onChange={(e) => setFormModal(prev => ({ ...prev, quantidadeSessoes: e.target.value }))}
+                      <div style={{ border: '1px solid #404040', borderRadius: '6px', padding: '10px' }}>
+                        <div style={{ color: '#d4af37', fontSize: '13px', fontWeight: 'bold', marginBottom: '4px' }}>{t('cadastros.itensPacoteTitulo')}</div>
+                        <div style={{ color: '#999', fontSize: '11px', marginBottom: '8px' }}>{t('cadastros.itensPacoteAjuda')}</div>
+                        {servicos.filter(sv => sv.ativo !== false).map(sv => {
+                          const marcado = Object.prototype.hasOwnProperty.call(formModal.itens || {}, sv.id);
+                          return (
+                            <div key={sv.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                              <label style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px', color: '#e8e8e8', fontSize: '13px', cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox" checked={marcado}
+                                  onChange={(e) => setFormModal(prev => {
+                                    const itens = { ...(prev.itens || {}) };
+                                    if (e.target.checked) itens[sv.id] = '1'; else delete itens[sv.id];
+                                    return { ...prev, itens };
+                                  })}
+                                />
+                                {sv.nome}
+                              </label>
+                              {marcado && (
+                                <input
+                                  type="number" min="1" placeholder="∞"
+                                  value={formModal.itens[sv.id]}
+                                  onChange={(e) => setFormModal(prev => ({ ...prev, itens: { ...prev.itens, [sv.id]: e.target.value } }))}
+                                  style={{ width: '70px', padding: '6px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '13px' }}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <label style={{ color: '#999', fontSize: '12px' }}>{t('cadastros.cobrancaCampo')}</label>
+                      <select
+                        value={String(formModal.validadeDias || '30')} onChange={(e) => setFormModal(prev => ({ ...prev, validadeDias: e.target.value }))}
                         style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
-                      />
-                      <input
-                        type="number" placeholder={t('cadastros.validadeCampo')}
-                        value={formModal.validadeDias ?? ''} onChange={(e) => setFormModal(prev => ({ ...prev, validadeDias: e.target.value }))}
-                        style={{ padding: '10px', background: '#1a1a1a', color: '#e8e8e8', border: '1px solid #404040', borderRadius: '4px', fontSize: '14px' }}
-                      />
+                      >
+                        <option value="30">{t('cadastros.cobrancaMensal')}</option>
+                        <option value="60">{t('cadastros.cobrancaBimestral')}</option>
+                        <option value="90">{t('cadastros.cobrancaTrimestral')}</option>
+                      </select>
                     </>
                   )}
                   {TELAS_COM_IMAGEM.includes(tela) && (
