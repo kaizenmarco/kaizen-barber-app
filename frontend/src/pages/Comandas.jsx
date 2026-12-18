@@ -150,9 +150,11 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     // Pacote por assinatura: o banco já gravou o valor a cobrar (¥0 ou só a
     // diferença do serviço maior) — ver trg_zzzz_pacote_assinatura.
     const coberturaPacote = item.origemPagamento === 'pacote';
-    // O banco já grava o agendamento com os 15% (preço normal × 0,85); aqui
-    // só garante que não desconta duas vezes.
-    const precoComRecorrencia = Math.round((servicoInfo?.preco || sugestaoCheia) * 0.85);
+    // O banco já grava o agendamento com os 15% (preço normal × 0,85,
+    // arredondado ao múltiplo de ¥500 mais próximo — private.preco_recorrencia);
+    // aqui só garante que não desconta duas vezes.
+    const precoCheioRecorrencia = Number(servicoInfo?.preco || sugestaoCheia) || 0;
+    const precoComRecorrencia = Math.min(precoCheioRecorrencia, Math.round(precoCheioRecorrencia * 0.85 / 500) * 500);
     const sugestao = coberturaPacote
       ? Math.max(0, Number(item.valor) || 0)
       : coberturaAssinatura
