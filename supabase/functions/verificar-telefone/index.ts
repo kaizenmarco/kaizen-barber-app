@@ -276,18 +276,27 @@ Deno.serve(async (req: Request) => {
       const { data: comTelefone, error: erroBusca } = await supabase
         .from("clientes")
         .select("id, telefone, bloqueado, data_nascimento")
-        .not("telefone", "is", null);
+        // Filtra pelos 4 últimos dígitos no banco (a API devolve no máximo
+        // 1.000 linhas; hoje há ~700 clientes) e compara os 9 últimos abaixo.
+        .ilike("telefone", `%${alvo.slice(-4)}`);
       if (erroBusca) throw erroBusca;
 
-      let cliente = (comTelefone || []).find((c) => ultimos9(c.telefone) === alvo) || null;
+      // Pode haver mais de um cadastro com o mesmo telefone: os duplicados
+      // mesclados ficam com bloqueado = true ("[DUPLICADO - mesclado]"). Usa
+      // sempre o cadastro ATIVO; só barra se todos estiverem bloqueados (caso
+      // de 19/12/2026: cliente digitava o código certo e recebia erro porque o
+      // duplicado bloqueado vinha primeiro na lista).
+      const preferirAtivo = <T extends { bloqueado: boolean | null }>(lista: T[]) =>
+        lista.find((c) => !c.bloqueado) || lista[0] || null;
+
+      let cliente = preferirAtivo((comTelefone || []).filter((c) => ultimos9(c.telefone) === alvo));
 
       if (!cliente) {
         const { data: porEmail } = await supabase
           .from("clientes")
           .select("id, telefone, bloqueado, data_nascimento")
-          .ilike("email", email)
-          .limit(1);
-        cliente = porEmail?.[0] || null;
+          .ilike("email", email);
+        cliente = preferirAtivo(porEmail || []);
       }
 
       if (cliente) {
