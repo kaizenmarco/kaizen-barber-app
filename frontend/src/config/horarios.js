@@ -134,6 +134,27 @@ export const salvarHorarioSemanal = async (uuidProfissional, diaSemana, horario)
   if (error) throw error;
 };
 
+// Agendamentos futuros que ficaram fora do horário do profissional (mudança
+// no horário semanal ou bloqueio criado depois que o cliente já tinha
+// marcado). O banco só confere o horário na hora de marcar, então o Admin
+// avisa logo depois de salvar. Devolve [] se não houver nenhum.
+export const buscarAgendamentosForaDoHorario = async (uuidProfissional = null) => {
+  const { data, error } = await supabase.rpc('agendamentos_fora_do_horario', { p_profissional_id: uuidProfissional });
+  if (error) {
+    console.error('Erro ao conferir agendamentos fora do horário:', error);
+    return [];
+  }
+  return Array.isArray(data) ? data : [];
+};
+
+// Texto do aviso: uma linha por agendamento ("Ter 22/12 20:00 — kousuke (Corte)").
+export const textoAvisoForaDoHorario = (lista, t, locale = 'pt-BR') => lista.map(a => {
+  const d = new Date(String(a.data_hora).replace(' ', 'T'));
+  const dia = d.toLocaleDateString(locale, { weekday: 'short', day: '2-digit', month: '2-digit' });
+  const hora = String(a.data_hora).replace('T', ' ').slice(11, 16);
+  return `• ${dia} ${hora} — ${a.cliente} (${a.servico}, ${a.profissional}) — ${t(`agendamentos.foraHorarioMotivo_${a.motivo}`)}`;
+}).join('\n');
+
 export const ORDEM_DIAS_SEMANA_CHAVES = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
 
 const ORDEM_DIAS = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];

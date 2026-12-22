@@ -7,6 +7,8 @@ import {
   salvarHorarioEstendido,
   buscarHorariosSemanais,
   salvarHorarioSemanal,
+  buscarAgendamentosForaDoHorario,
+  textoAvisoForaDoHorario,
 } from '../config/horarios';
 import { PROFISSIONAIS, COMISSAO_PADRAO, buscarComissoes, salvarComissao, buscarHorariosAlmoco, salvarHorarioAlmoco } from '../config/profissionais';
 import { DIAS_SEMANA_ADMIN, IDIOMA_ADMIN_PADRAO, traduzirAdmin } from '../config/traducoesAdmin';
@@ -175,6 +177,10 @@ function Profissionais({ t: tProp, idioma: idiomaProp }) {
       setHorariosSemanais(mapa);
       setSemanalEditado(mapa);
       setMensagemSemanal({ ...mensagemSemanal, [uuid]: t('profissionais.comissaoSalva') });
+      const fora = await buscarAgendamentosForaDoHorario(uuid);
+      if (fora.length > 0) {
+        alert(t('agendamentos.foraHorarioAviso', { n: fora.length, lista: textoAvisoForaDoHorario(fora, t) }));
+      }
     } catch (erro) {
       console.error('Erro ao salvar horário semanal:', erro);
       setMensagemSemanal({ ...mensagemSemanal, [uuid]: t('profissionais.erroSalvarHorario') });

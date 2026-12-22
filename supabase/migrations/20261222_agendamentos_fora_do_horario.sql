@@ -1,0 +1,7 @@
+-- Aplicado no Supabase como migração "agendamentos_fora_do_horario".
+-- public.agendamentos_fora_do_horario(p_profissional_id uuid default null)
+-- (staff only) devolve os agendamentos futuros que ficaram fora do horário
+-- semanal do profissional ou dentro de um bloqueio. O Admin chama depois de
+-- salvar o horário semanal (Profissionais) e depois de criar um bloqueio
+-- (Agenda) e mostra um aviso com a lista. Caso de 22/12/2026: terça do Marco
+-- virou 10:00-18:00 em 21/12 e ficaram clientes marcados às 19:00 e 20:00.

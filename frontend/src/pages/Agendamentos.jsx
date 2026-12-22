@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
 import CampoTelefone from '../components/CampoTelefone';
-import { getSlotsLivresNoDia, paraMinutos, paraHHMM, getHorarioDoDia, buscarHorarioEstendido, buscarHorariosSemanais, HORARIO_ESTENDIDO_PADRAO, HORARIO_ALMOCO } from '../config/horarios';
+import { getSlotsLivresNoDia, paraMinutos, paraHHMM, getHorarioDoDia, buscarHorarioEstendido, buscarHorariosSemanais, buscarAgendamentosForaDoHorario, textoAvisoForaDoHorario, HORARIO_ESTENDIDO_PADRAO, HORARIO_ALMOCO } from '../config/horarios';
 import { buscarHorariosAlmoco } from '../config/profissionais';
 import { SERVICOS, buscarServicosCompletos } from '../config/servicos';
 import { LOCALE_POR_IDIOMA_ADMIN, DIAS_SEMANA_ABREV_ADMIN, DIAS_SEMANA_ADMIN, IDIOMA_ADMIN_PADRAO, traduzirAdmin } from '../config/traducoesAdmin';
@@ -682,8 +682,13 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
 
       if (error) throw error;
 
+      const profBloqueado = bloqueioRapido.profissionalId;
       setBloqueioRapido(null);
       buscarBloqueios();
+      const fora = await buscarAgendamentosForaDoHorario(profBloqueado);
+      if (fora.length > 0) {
+        alert(t('agendamentos.foraHorarioAviso', { n: fora.length, lista: textoAvisoForaDoHorario(fora, t) }));
+      }
     } catch (error) {
       alert(t('agendamentos.erroCriarBloqueio', { msg: error.message }));
     } finally {
