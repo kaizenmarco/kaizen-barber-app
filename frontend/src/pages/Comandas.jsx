@@ -40,6 +40,11 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     profissional: ''
   });
 
+  // Fechamento de vários serviços do mesmo cliente de uma vez:
+  // { cliente, linhas: [{ item, valor, incluir }] }
+  const [fechamento, setFechamento] = useState(null);
+  const [salvandoFechamento, setSalvandoFechamento] = useState(false);
+
   const caixaAberto = caixaHoje?.status === 'aberto';
 
   const profissionaisDoServico = novoItem.servico
@@ -57,7 +62,7 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
         supabase
           .from('agendamentos')
           .select(`
-            id, cliente_id, profissional_id, servico_id, data_hora, status, preco_final, elegivel_desconto_recorrencia, origem_pagamento,
+            id, cliente_id, profissional_id, servico_id, data_hora, status, preco_final, elegivel_desconto_recorrencia, origem_pagamento, observacoes, vale_presente_id,
             clientes(id, nome),
             profissionais:profissional_id(id, nome),
             servicos:servico_id(id, nome)
@@ -69,7 +74,7 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
         supabase
           .from('agendamentos')
           .select(`
-            id, cliente_id, profissional_id, servico_id, data_hora, status, preco_final, elegivel_desconto_recorrencia, origem_pagamento,
+            id, cliente_id, profissional_id, servico_id, data_hora, status, preco_final, elegivel_desconto_recorrencia, origem_pagamento, observacoes, vale_presente_id,
             clientes(id, nome),
             profissionais:profissional_id(id, nome),
             servicos:servico_id(id, nome)
@@ -96,6 +101,9 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
         hora: a.data_hora?.split('T')[1]?.substring(0, 5) || '',
         elegivelDescontoRecorrencia: !!a.elegivel_desconto_recorrencia,
         origemPagamento: a.origem_pagamento || 'avulso',
+        observacoes: a.observacoes || null,
+        comVale: !!a.vale_presente_id,
+        nomeAtendido: (a.observacoes || '').match(/Atendimento para: ([^|]+)/)?.[1]?.trim() || '',
       });
 
       setCaixaHoje(caixaResp.data);
@@ -138,12 +146,9 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     if (error) throw error;
   };
 
-  const handleFecharComanda = async (item) => {
-    if (ehHoje && !caixaAberto) {
-      alert(t('comandas.caixaNaoAberto'));
-      return;
-    }
-
+  // Valor a cobrar por um serviço em aberto (agendamento feito pelo Admin
+  // chega com 0 e usa o preço do catálogo).
+  const valorSugerido = (item) => {
     const servicoInfo = SERVICOS.find(s => s.uuid === item.servicoId);
     const sugestaoCheia = item.valor > 0 ? item.valor : (servicoInfo?.preco ?? 0);
     const coberturaAssinatura = item.origemPagamento === 'assinatura';
@@ -155,23 +160,60 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     // aqui só garante que não desconta duas vezes.
     const precoCheioRecorrencia = Number(servicoInfo?.preco || sugestaoCheia) || 0;
     const precoComRecorrencia = Math.min(precoCheioRecorrencia, Math.round(precoCheioRecorrencia * 0.85 / 500) * 500);
-    const sugestao = coberturaPacote
+    // Vale presente: o banco já descontou o vale (pode dar ¥0).
+    return (coberturaPacote || item.comVale)
       ? Math.max(0, Number(item.valor) || 0)
       : coberturaAssinatura
       ? 0
       : item.elegivelDescontoRecorrencia
         ? (item.valor > 0 ? Math.min(item.valor, precoComRecorrencia) : precoComRecorrencia)
         : sugestaoCheia;
-    const chavePrompt = coberturaPacote
+  };
+
+  // Dá baixa num serviço: marca como realizado e lança no caixa, em nome do
+  // profissional que atendeu. O filtro de status evita lançar duas vezes.
+  const darBaixa = async (item, valor) => {
+    const marca = item.origemPagamento === 'pacote' ? null
+      : item.origemPagamento === 'assinatura' ? '[COBERTO POR ASSINATURA]'
+      : item.elegivelDescontoRecorrencia ? '[DESCONTO RECORRÊNCIA 15%]'
+      : null;
+    const { data: atualizados, error } = await supabase
+      .from('agendamentos')
+      .update({
+        status: 'REALIZADO',
+        preco_final: valor,
+        ...(marca ? { observacoes: [item.observacoes, marca].filter(Boolean).join(' | ') } : {}),
+      })
+      .eq('id', item.id)
+      .in('status', ['AGENDADO', 'CONFIRMADO'])
+      .select('id');
+    if (error) throw error;
+    if (!atualizados?.length) throw new Error(t('comandas.jaFechada', { servico: item.servico }));
+
+    await registrarNoCaixa({
+      descricao: `${item.servico} - ${item.cliente}`,
+      valor,
+      profissionalId: item.profissionalId,
+      agendamentoId: item.id,
+    });
+  };
+
+  const handleFecharComanda = async (item) => {
+    if (ehHoje && !caixaAberto) {
+      alert(t('comandas.caixaNaoAberto'));
+      return;
+    }
+
+    const chavePrompt = item.origemPagamento === 'pacote'
       ? 'comandas.fecharPromptPacote'
-      : coberturaAssinatura
+      : item.origemPagamento === 'assinatura'
       ? 'comandas.fecharPromptAssinatura'
       : item.elegivelDescontoRecorrencia
         ? 'comandas.fecharPromptComDesconto'
         : 'comandas.fecharPrompt';
     const valorStr = window.prompt(
       t(chavePrompt, { servico: item.servico, cliente: item.cliente, profissional: item.profissional }),
-      String(sugestao)
+      String(valorSugerido(item))
     );
     if (valorStr === null) return;
     const valor = parseFloat(valorStr);
@@ -181,34 +223,56 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     }
 
     try {
-      const { error: erroUpdate } = await supabase
-        .from('agendamentos')
-        .update({
-          status: 'REALIZADO',
-          preco_final: valor,
-          ...(coberturaPacote
-            ? {}
-            : coberturaAssinatura
-            ? { observacoes: '[COBERTO POR ASSINATURA]' }
-            : item.elegivelDescontoRecorrencia
-              ? { observacoes: '[DESCONTO RECORRÊNCIA 15%]' }
-              : {}),
-        })
-        .eq('id', item.id);
-      if (erroUpdate) throw erroUpdate;
-
-      await registrarNoCaixa({
-        descricao: `${item.servico} - ${item.cliente}`,
-        valor,
-        profissionalId: item.profissionalId,
-        agendamentoId: item.id,
-      });
-
+      await darBaixa(item, valor);
       setMensagemSucesso(t('comandas.fechadaComSucesso'));
-      buscarTudo();
     } catch (error) {
       alert(t('comandas.erroFechar', { msg: error.message }));
     }
+    buscarTudo();
+  };
+
+  const abrirFechamento = (grupo) => {
+    if (ehHoje && !caixaAberto) {
+      alert(t('comandas.caixaNaoAberto'));
+      return;
+    }
+    setFechamento({
+      cliente: grupo.cliente,
+      linhas: grupo.itens.map(item => ({ item, valor: String(valorSugerido(item)), incluir: true })),
+    });
+  };
+
+  const alterarLinhaFechamento = (indice, mudanca) => setFechamento(f => ({
+    ...f,
+    linhas: f.linhas.map((l, i) => (i === indice ? { ...l, ...mudanca } : l)),
+  }));
+
+  const handleConfirmarFechamento = async (e) => {
+    e.preventDefault();
+    if (salvandoFechamento) return;
+    const linhas = fechamento.linhas.filter(l => l.incluir);
+    if (linhas.length === 0) {
+      alert(t('comandas.nadaSelecionado'));
+      return;
+    }
+    if (linhas.some(l => l.valor.trim() === '' || !(Number(l.valor) >= 0))) {
+      alert(t('comandas.valorInvalido'));
+      return;
+    }
+    setSalvandoFechamento(true);
+    const erros = [];
+    for (const { item, valor } of linhas) {
+      try {
+        await darBaixa(item, Number(valor));
+      } catch (error) {
+        erros.push(`${item.servico}: ${error.message}`);
+      }
+    }
+    setSalvandoFechamento(false);
+    setFechamento(null);
+    if (erros.length > 0) alert(t('comandas.erroFechar', { msg: erros.join('\n') }));
+    else setMensagemSucesso(t('comandas.fechadaComSucesso'));
+    buscarTudo();
   };
 
   const handleAdicionarItem = async (e) => {
@@ -282,7 +346,31 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
     }
   };
 
+  // Uma comanda por cliente: tudo o que ele tem em aberto no dia.
+  const gruposAbertos = Object.values(comandasAbertas.reduce((grupos, item) => {
+    const chave = item.clienteId || item.id;
+    if (!grupos[chave]) grupos[chave] = { chave, cliente: item.cliente, itens: [] };
+    grupos[chave].itens.push(item);
+    return grupos;
+  }, {}));
+
   const totalRealizadoHoje = realizadosHoje.reduce((sum, item) => sum + item.valor, 0);
+
+  const renderSelo = (item) => (
+    item.origemPagamento === 'pacote' ? (
+      <span title={t('comandas.pacoteBadgeTitulo')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
+        📦 {t('comandas.pacoteBadgeTexto')}
+      </span>
+    ) : item.origemPagamento === 'assinatura' ? (
+      <span title={t('comandas.coberturaAssinaturaBadge')} style={{ marginLeft: '6px', color: '#60a5fa', fontSize: '11px', fontWeight: 'bold' }}>
+        💳 {t('comandas.assinaturaBadgeTexto')}
+      </span>
+    ) : item.elegivelDescontoRecorrencia && (
+      <span title={t('comandas.descontoRecorrenciaBadge')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
+        💰 -15%
+      </span>
+    )
+  );
 
   const nomeDia = diasNomes[dataSelecionadaObj.getDay()];
   const dia = String(dataSelecionadaObj.getDate()).padStart(2, '0');
@@ -357,34 +445,35 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
                   <th>{t('comum.cliente')}</th>
                   <th>{t('comum.servico')}</th>
                   <th>{t('comum.profissional')}</th>
+                  <th>{t('comum.valor')}</th>
                   <th>{t('comum.acao')}</th>
                 </tr>
               </thead>
               <tbody>
-                {comandasAbertas.map((item) => (
-                  <tr key={item.id}>
-                    <td>{item.hora}</td>
+                {gruposAbertos.map((grupo) => (
+                  <tr key={grupo.chave}>
+                    <td>{grupo.itens.map(item => <div key={item.id} style={{ padding: '3px 0' }}>{item.hora}</div>)}</td>
+                    <td>{grupo.cliente}</td>
                     <td>
-                      {item.cliente}
-                      {item.origemPagamento === 'pacote' ? (
-                        <span title={t('comandas.pacoteBadgeTitulo')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
-                          📦 {t('comandas.pacoteBadgeTexto')}
-                        </span>
-                      ) : item.origemPagamento === 'assinatura' ? (
-                        <span title={t('comandas.coberturaAssinaturaBadge')} style={{ marginLeft: '6px', color: '#60a5fa', fontSize: '11px', fontWeight: 'bold' }}>
-                          💳 {t('comandas.assinaturaBadgeTexto')}
-                        </span>
-                      ) : item.elegivelDescontoRecorrencia && (
-                        <span title={t('comandas.descontoRecorrenciaBadge')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
-                          💰 -15%
-                        </span>
+                      {grupo.itens.map(item => (
+                        <div key={item.id} style={{ padding: '3px 0' }}>
+                          {item.servico}{item.nomeAtendido ? ` · ${t('comandas.para', { nome: item.nomeAtendido })}` : ''}
+                          {renderSelo(item)}
+                        </div>
+                      ))}
+                    </td>
+                    <td>{grupo.itens.map(item => <div key={item.id} style={{ padding: '3px 0' }}>{item.profissional}</div>)}</td>
+                    <td>
+                      {grupo.itens.map(item => <div key={item.id} style={{ padding: '3px 0' }}>¥{Number(valorSugerido(item)).toLocaleString('ja-JP')}</div>)}
+                      {grupo.itens.length > 1 && (
+                        <div style={{ borderTop: '1px solid #d4af37', paddingTop: '4px', fontWeight: 'bold', color: '#d4af37' }}>
+                          {t('comum.total')}: ¥{grupo.itens.reduce((soma, item) => soma + Number(valorSugerido(item)), 0).toLocaleString('ja-JP')}
+                        </div>
                       )}
                     </td>
-                    <td>{item.servico}</td>
-                    <td>{item.profissional}</td>
                     <td>
-                      <button className="btn-primary" onClick={() => handleFecharComanda(item)}>
-                        {t('comandas.fechar')}
+                      <button className="btn-primary" onClick={() => (grupo.itens.length > 1 ? abrirFechamento(grupo) : handleFecharComanda(grupo.itens[0]))}>
+                        {grupo.itens.length > 1 ? t('comandas.fecharTudo', { n: grupo.itens.length }) : t('comandas.fechar')}
                       </button>
                     </td>
                   </tr>
@@ -473,19 +562,7 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
                     <td>{item.hora}</td>
                     <td>
                       {item.cliente}
-                      {item.origemPagamento === 'pacote' ? (
-                        <span title={t('comandas.pacoteBadgeTitulo')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
-                          📦 {t('comandas.pacoteBadgeTexto')}
-                        </span>
-                      ) : item.origemPagamento === 'assinatura' ? (
-                        <span title={t('comandas.coberturaAssinaturaBadge')} style={{ marginLeft: '6px', color: '#60a5fa', fontSize: '11px', fontWeight: 'bold' }}>
-                          💳 {t('comandas.assinaturaBadgeTexto')}
-                        </span>
-                      ) : item.elegivelDescontoRecorrencia && (
-                        <span title={t('comandas.descontoRecorrenciaBadge')} style={{ marginLeft: '6px', color: '#4ade80', fontSize: '11px', fontWeight: 'bold' }}>
-                          💰 -15%
-                        </span>
-                      )}
+                      {renderSelo(item)}
                     </td>
                     <td>{item.servico}</td>
                     <td>{item.profissional}</td>
@@ -500,6 +577,53 @@ function Comandas({ t: tProp, idioma: idiomaProp }) {
           </div>
         )}
       </section>
+
+      {fechamento && (
+        <div className="agenda-modal-overlay" onClick={() => !salvandoFechamento && setFechamento(null)}>
+          <form className="agenda-modal-conteudo" onClick={(e) => e.stopPropagation()} onSubmit={handleConfirmarFechamento}>
+            <h3 style={{ margin: '0 0 6px' }}>{t('comandas.comandaDe', { cliente: fechamento.cliente })}</h3>
+            <p style={{ margin: '0 0 12px', color: '#999', fontSize: '13px' }}>{t('comandas.fecharTudoAjuda')}</p>
+            {fechamento.linhas.map(({ item, valor, incluir }, indice) => (
+              <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 0', borderBottom: '1px solid #404040', opacity: incluir ? 1 : 0.5 }}>
+                <input
+                  type="checkbox"
+                  checked={incluir}
+                  onChange={(e) => alterarLinhaFechamento(indice, { incluir: e.target.checked })}
+                  aria-label={item.servico}
+                  style={{ width: '20px', height: '20px', flex: 'none', margin: 0 }}
+                />
+                <div style={{ flex: 1, minWidth: 0, fontSize: '14px' }}>
+                  <strong>{item.servico}</strong>{item.nomeAtendido ? ` · ${t('comandas.para', { nome: item.nomeAtendido })}` : ''}{renderSelo(item)}
+                  <div style={{ color: '#999', fontSize: '12px' }}>{item.hora} · {item.profissional}</div>
+                </div>
+                <span>¥</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  inputMode="numeric"
+                  value={valor}
+                  disabled={!incluir}
+                  onChange={(e) => alterarLinhaFechamento(indice, { valor: e.target.value })}
+                  aria-label={`${t('comum.valor')} ${item.servico}`}
+                  style={{ width: '100px', flex: 'none', margin: 0, textAlign: 'right' }}
+                />
+              </div>
+            ))}
+            <p style={{ textAlign: 'right', fontSize: '20px', margin: '14px 0' }}>
+              {t('comum.total')}: <strong style={{ color: '#d4af37' }}>¥{fechamento.linhas.filter(l => l.incluir).reduce((soma, l) => soma + (Number(l.valor) || 0), 0).toLocaleString('ja-JP')}</strong>
+            </p>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button type="button" onClick={() => setFechamento(null)} disabled={salvandoFechamento} style={{ flex: 1, padding: '12px', background: 'transparent', color: '#d4af37', border: '1px solid #d4af37', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>
+                {t('comum.cancelar')}
+              </button>
+              <button type="submit" className="btn-primary" disabled={salvandoFechamento} style={{ flex: 2 }}>
+                {salvandoFechamento ? t('comum.carregando') : t('comandas.confirmarFechamento')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

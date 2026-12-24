@@ -119,6 +119,11 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
     ...(rascunhoInicial?.form || {})
   }));
 
+  // Serviços já adicionados para o mesmo cliente (ex.: corte com um
+  // profissional e coloração com outra) — gravados todos juntos no "Agendar".
+  const [salvandoAgendamento, setSalvandoAgendamento] = useState(false);
+  const [servicosAdicionados, setServicosAdicionados] = useState(() => rascunhoInicial?.servicosAdicionados || []);
+
   // Mantém o rascunho salvo enquanto a pessoa digita, e limpa quando o
   // modal fecha sem nada digitado (evita guardar rascunho "vazio" pra
   // sempre reabrir o modal à toa nas próximas visitas).
@@ -132,13 +137,14 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
       localStorage.setItem(RASCUNHO_NOVO_AGENDAMENTO_STORAGE, JSON.stringify({
         modalAberto: modalNovoAberto,
         modoEncaixe,
+        servicosAdicionados,
         form: novoAgendamento
       }));
     } catch {
       // sem localStorage disponível, só não persiste — não trava o app.
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [novoAgendamento, modalNovoAberto, modoEncaixe]);
+  }, [novoAgendamento, modalNovoAberto, modoEncaixe, servicosAdicionados]);
 
   const limparRascunhoNovoAgendamento = () => {
     try {
@@ -153,6 +159,7 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
   const fecharModalNovoAgendamentoEDescartar = () => {
     setModalNovoAberto(false);
     setModoEncaixe(false);
+    setServicosAdicionados([]);
     setNovoAgendamento({ cliente: '', email: '', telefone: '', dataNascimento: '', data: '', horario: '', servico: '', profissional: '' });
     limparRascunhoNovoAgendamento();
   };
@@ -411,6 +418,15 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
         cliente: b.motivo ? `${t('agendamentos.bloqueioTag')} — ${b.motivo}` : t('agendamentos.bloqueioTag'),
         hora: b.horaInicio,
         servico: t('agendamentos.bloqueioTag')
+      })),
+    ...servicosAdicionados
+      .filter(i => i.profissional === novoAgendamento.profissional && i.data === novoAgendamento.data)
+      .map(i => ({
+        inicioMin: paraMinutos(i.horario),
+        fimMin: paraMinutos(i.horario) + i.duracaoMinutos,
+        cliente: novoAgendamento.cliente,
+        hora: i.horario,
+        servico: i.servico
       }))
   ];
 
@@ -418,6 +434,8 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
     const dataObj = new Date(`${novoAgendamento.data}T00:00:00`);
     return getSlotsLivresNoDia(dataObj, duracaoNovoAgendamento, intervalosOcupadosNoDia, horarioEstendido, horariosAlmoco[profissionalNovoObj.uuid] || HORARIO_ALMOCO, horariosSemanais[profissionalNovoObj.uuid]);
   })();
+
+  const totalServicosAAgendar = servicosAdicionados.length + (novoAgendamento.servico ? 1 : 0);
 
   const conflitosEncaixe = (!modoEncaixe || !novoAgendamento.horario) ? [] : (() => {
     const inicioMin = paraMinutos(novoAgendamento.horario);
@@ -696,19 +714,19 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
     }
   };
 
-  const handleAgendar = async (e) => {
-    e.preventDefault();
-
-    if (!novoAgendamento.cliente || !novoAgendamento.telefone || !novoAgendamento.data || !novoAgendamento.horario || !novoAgendamento.servico || !novoAgendamento.profissional) {
+  // Confere o serviço que está aberto no formulário e devolve o item pronto
+  // pra gravar (ou null, se faltar algo ou a pessoa desistir no aviso).
+  const validarServicoDoFormulario = () => {
+    if (!novoAgendamento.data || !novoAgendamento.horario || !servicoNovoObj || !profissionalNovoObj) {
       alert(t('agendamentos.preencherObrigatorios'));
-      return;
+      return null;
     }
 
     // Fora do modo Encaixe, só deixa agendar em horários que a própria tela
     // calculou como livres (evita conflito criado por engano).
     if (!modoEncaixe && !slotsDisponiveisNovoAgendamento.includes(novoAgendamento.horario)) {
       alert(t('agendamentos.horarioIndisponivel'));
-      return;
+      return null;
     }
 
     // No modo Encaixe, se colide com outro agendamento, exige confirmação
@@ -720,9 +738,61 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
       const confirmou = window.confirm(
         t('agendamentos.confirmarEncaixe', { horario: novoAgendamento.horario, prof: novoAgendamento.profissional, resumo: resumoConflito })
       );
-      if (!confirmou) return;
+      if (!confirmou) return null;
     }
 
+    // Mesmo cliente, mesmo horário, com outro profissional.
+    const inicio = paraMinutos(novoAgendamento.horario);
+    const sobrepostos = servicosAdicionados.filter(i => i.profissional !== novoAgendamento.profissional
+      && i.data === novoAgendamento.data
+      && inicio < paraMinutos(i.horario) + i.duracaoMinutos
+      && inicio + duracaoNovoAgendamento > paraMinutos(i.horario));
+    if (sobrepostos.length > 0 && !window.confirm(t('agendamentos.mesmoHorarioCliente', {
+      lista: sobrepostos.map(i => `${i.horario} - ${i.servico} (${i.profissional})`).join('\n')
+    }))) return null;
+
+    return {
+      servico: servicoNovoObj.nome,
+      servicoId: servicoNovoObj.uuid,
+      profissional: profissionalNovoObj.nome,
+      profissionalId: profissionalNovoObj.uuid,
+      data: novoAgendamento.data,
+      horario: novoAgendamento.horario,
+      duracaoMinutos: duracaoNovoAgendamento,
+      observacoes: (modoEncaixe && conflitosEncaixe.length > 0)
+        ? `[ENCAIXE] Agendado manualmente pelo Admin, sobrepondo: ${conflitosEncaixe.map(c => `${c.hora} ${c.cliente}`).join(', ')}`
+        : (modoEncaixe ? '[ENCAIXE] Agendado manualmente pelo Admin fora dos horários padrão.' : null)
+    };
+  };
+
+  const handleAdicionarOutroServico = () => {
+    const item = validarServicoDoFormulario();
+    if (!item) return;
+    setServicosAdicionados([...servicosAdicionados, item]);
+    // Mantém o cliente e a data; só o serviço seguinte é escolhido de novo.
+    setNovoAgendamento(prev => ({ ...prev, servico: '', profissional: '', horario: '' }));
+    setModoEncaixe(false);
+  };
+
+  const handleAgendar = async (e) => {
+    e.preventDefault();
+    if (salvandoAgendamento) return;
+
+    if (!novoAgendamento.cliente || !novoAgendamento.telefone) {
+      alert(t('agendamentos.preencherObrigatorios'));
+      return;
+    }
+
+    // Com serviços já na lista, o formulário pode estar vazio.
+    const formularioVazio = !novoAgendamento.servico && !novoAgendamento.profissional && !novoAgendamento.horario;
+    const itens = [...servicosAdicionados];
+    if (itens.length === 0 || !formularioVazio) {
+      const item = validarServicoDoFormulario();
+      if (!item) return;
+      itens.push(item);
+    }
+
+    setSalvandoAgendamento(true);
     try {
       let clienteId = null;
 
@@ -786,28 +856,23 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
         clienteId = novoCliente.id;
       }
 
-      const profissionalSelecionado = profissionaisLista.find(p => p.nome === novoAgendamento.profissional);
-      const servicoSelecionado = servicosLista.find(s => s.nome === novoAgendamento.servico);
-
-      const observacoes = (modoEncaixe && conflitosEncaixe.length > 0)
-        ? `[ENCAIXE] Agendado manualmente pelo Admin, sobrepondo: ${conflitosEncaixe.map(c => `${c.hora} ${c.cliente}`).join(', ')}`
-        : (modoEncaixe ? '[ENCAIXE] Agendado manualmente pelo Admin fora dos horários padrão.' : null);
-
+      // Um insert só: ou grava todos os serviços, ou nenhum.
       const { error: erroAgendamento } = await supabase
         .from('agendamentos')
-        .insert([{
+        .insert(itens.map(item => ({
           cliente_id: clienteId,
-          profissional_id: profissionalSelecionado?.uuid,
-          servico_id: servicoSelecionado?.uuid,
-          data_hora: `${novoAgendamento.data}T${novoAgendamento.horario}:00`,
+          profissional_id: item.profissionalId,
+          servico_id: item.servicoId,
+          data_hora: `${item.data}T${item.horario}:00`,
           status: 'AGENDADO',
           preco_final: 0,
-          observacoes
-        }]);
+          observacoes: item.observacoes
+        })));
 
       if (erroAgendamento) throw erroAgendamento;
 
-      alert(t('agendamentos.criadoComSucesso'));
+      alert(itens.length > 1 ? t('agendamentos.criadosComSucesso', { n: itens.length }) : t('agendamentos.criadoComSucesso'));
+      setServicosAdicionados([]);
       setNovoAgendamento({ cliente: '', email: '', telefone: '', dataNascimento: '', data: '', horario: '', servico: '', profissional: '' });
       setModoEncaixe(false);
       setModalNovoAberto(false);
@@ -815,6 +880,8 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
       buscarAgendamentos();
     } catch (error) {
       alert(t('agendamentos.erroAoCriar', { msg: error.message }));
+    } finally {
+      setSalvandoAgendamento(false);
     }
   };
 
@@ -1931,11 +1998,34 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
                   />
                 </div>
               </label>
+              {servicosAdicionados.length > 0 && (
+                <div style={{ border: '1px solid #d4af37', borderRadius: '8px', padding: '10px 12px', margin: '4px 0' }}>
+                  <strong style={{ color: '#d4af37', fontSize: '14px' }}>{t('agendamentos.servicosEscolhidos', { n: servicosAdicionados.length })}</strong>
+                  {servicosAdicionados.map((item, indice) => (
+                    <div key={`${item.profissionalId}-${item.data}-${item.horario}`} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '7px 0', borderBottom: '1px solid #404040', fontSize: '13px' }}>
+                      <div style={{ flex: 1 }}>
+                        <strong>{item.servico}</strong> — {item.profissional}<br />
+                        <span style={{ color: '#999' }}>{new Date(`${item.data}T00:00:00`).toLocaleDateString(locale)} · {item.horario}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setServicosAdicionados(servicosAdicionados.filter((_, i) => i !== indice))}
+                        aria-label={t('agendamentos.removerServico')}
+                        title={t('agendamentos.removerServico')}
+                        style={{ background: 'transparent', border: 'none', color: '#f87171', fontSize: '16px', padding: '8px', cursor: 'pointer' }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                  <p style={{ margin: '8px 0 0', fontSize: '12px', color: '#fbbf24' }}>{t('agendamentos.servicosNaoSalvos')}</p>
+                </div>
+              )}
               <select
                 name="servico"
                 value={novoAgendamento.servico}
                 onChange={(e) => { handleInputChange(e); setNovoAgendamento(prev => ({ ...prev, servico: e.target.value, horario: '' })); }}
-                required
+                required={servicosAdicionados.length === 0}
               >
                 <option value="">{t('comum.selecioneServico')}</option>
                 {servicosLista.map(s => (
@@ -1946,7 +2036,7 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
                 name="profissional"
                 value={novoAgendamento.profissional}
                 onChange={(e) => { handleInputChange(e); setNovoAgendamento(prev => ({ ...prev, profissional: e.target.value, horario: '' })); }}
-                required
+                required={servicosAdicionados.length === 0}
               >
                 <option value="">{t('comum.selecioneProfissional')}</option>
                 {profissionaisLista.map(p => (
@@ -2030,7 +2120,17 @@ function Agendamentos({ t: tProp, idioma: idiomaProp, focoAgendamento, aoUsarFoc
                 </div>
               )}
 
-              <button type="submit" className="btn-primary">{t('agendamentos.agendar')}</button>
+              {novoAgendamento.servico && novoAgendamento.profissional && novoAgendamento.horario && (
+                <button
+                  type="button"
+                  onClick={handleAdicionarOutroServico}
+                  disabled={salvandoAgendamento}
+                  style={{ padding: '11px', background: 'transparent', color: '#d4af37', border: '1px dashed #d4af37', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', marginBottom: '8px' }}
+                >
+                  ➕ {t('agendamentos.adicionarOutroServico')}
+                </button>
+              )}
+              <button type="submit" className="btn-primary" disabled={salvandoAgendamento}>{totalServicosAAgendar > 1 ? t('agendamentos.agendarVarios', { n: totalServicosAAgendar }) : t('agendamentos.agendar')}</button>
             </form>
           </div>
         </div>
