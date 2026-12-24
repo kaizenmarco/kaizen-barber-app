@@ -221,20 +221,20 @@ export const coberturaPacote = (assinaturas, servico, dataStr, precoDe) => {
     if (dataStr < a.periodo_inicio || dataStr >= a.periodo_fim) continue;
     const livres = (a.itens || []).filter(i => i.quantidade == null || i.usados < i.quantidade);
     const exato = livres.find(i => i.servico_id === servico.uuid);
-    if (exato) return { pacoteNome: a.pacote_nome, preco: 0 };
+    if (exato) return { pacoteNome: a.pacote_nome, preco: 0, itensUsados: [exato] };
     if (partes.length > 1) {
       let coberto = 0;
-      let algum = false;
+      const itensUsados = [];
       const usados = new Set();
       for (const parte of partes) {
         const item = livres.find(i => !usados.has(i.servico_id) && (i.servico_nome || '').trim().toLowerCase() === parte);
         if (item) {
           usados.add(item.servico_id);
           coberto += Number(precoDe(item.servico_id) || 0);
-          algum = true;
+          itensUsados.push(item);
         }
       }
-      if (algum) return { pacoteNome: a.pacote_nome, preco: Math.max(0, servico.preco - coberto) };
+      if (itensUsados.length > 0) return { pacoteNome: a.pacote_nome, preco: Math.max(0, servico.preco - coberto), itensUsados };
     }
   }
   return null;

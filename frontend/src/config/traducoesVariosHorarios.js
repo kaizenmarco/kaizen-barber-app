@@ -1,0 +1,93 @@
+// Textos de "marcar mais de um horário de uma vez" no app do cliente
+// (lista de horários escolhidos em ClientePublico.jsx).
+const TEXTOS = {
+  'pt-BR': {
+    dica: '👨‍👩‍👧 Quer marcar mais de um horário (família ou outros dias)? Escolha o primeiro e toque em "Adicionar outro horário". Você confirma todos juntos no final.',
+    adicionar: 'Adicionar outro horário',
+    adicionado: '✅ Horário adicionado! Agora escolha o próximo ou confirme.',
+    lista_titulo: 'Seus horários escolhidos ({n})',
+    nao_confirmado: 'Ainda não estão reservados: toque em confirmar para garantir.',
+    este: 'Adicionando agora',
+    total: 'Total',
+    revisar: 'Confirmar {n} horário(s)',
+    confirmar_todos: 'Confirmar {n} horários',
+    para: 'Para {nome}',
+    remover: 'Remover este horário',
+    limite: 'Dá para marcar até {n} horários de uma vez. Para mais, fale com a gente pelo WhatsApp.',
+    limite_cadastro: 'Cada cadastro pode ter até 4 horários marcados pelo site, contando os que você já tinha. Nenhum foi reservado agora: remova algum da lista ou fale com a gente pelo WhatsApp.',
+    ocupado: 'Algum horário escolhido acabou de ser ocupado, por isso nenhum foi reservado ainda. Remova e escolha outro:',
+    conf_titulo: '{n} horários confirmados!',
+    conf_calendario: 'Adicionar todos ao calendário',
+    conf_cancelado: 'Cancelado',
+    marcar_outro: 'Marcar outro horário',
+  },
+  en: {
+    dica: '👨‍👩‍👧 Need more than one appointment (family or other days)? Pick the first and tap "Add another time". You confirm them all together at the end.',
+    adicionar: 'Add another time',
+    adicionado: '✅ Time added! Now pick the next one or confirm.',
+    lista_titulo: 'Your selected times ({n})',
+    nao_confirmado: 'Not booked yet: tap confirm to secure them.',
+    este: 'Adding now',
+    total: 'Total',
+    revisar: 'Confirm {n} time(s)',
+    confirmar_todos: 'Confirm {n} appointments',
+    para: 'For {nome}',
+    remover: 'Remove this time',
+    limite: 'You can book up to {n} times at once. For more, contact us on WhatsApp.',
+    limite_cadastro: 'Each profile can have up to 4 upcoming appointments online, including the ones you already had. Nothing was booked now: remove one from the list or contact us on WhatsApp.',
+    ocupado: 'One of the selected times was just taken, so nothing has been booked yet. Remove it and pick another:',
+    conf_titulo: '{n} appointments confirmed!',
+    conf_calendario: 'Add all to calendar',
+    conf_cancelado: 'Cancelled',
+    marcar_outro: 'Book another time',
+  },
+  ja: {
+    dica: '👨‍👩‍👧 ご家族分や別の日など、複数のご予約もまとめてできます。1件目を選んで「別の時間を追加」を押してください。最後にまとめて確定します。',
+    adicionar: '別の時間を追加',
+    adicionado: '✅ 追加しました。次の時間を選ぶか、確定してください。',
+    lista_titulo: '選択中の時間（{n}件）',
+    nao_confirmado: 'まだ予約は確定していません。「確定」を押してください。',
+    este: '追加中',
+    total: '合計',
+    revisar: '{n}件を確定する',
+    confirmar_todos: '{n}件の予約を確定する',
+    para: '{nome}様',
+    remover: 'この時間を削除',
+    limite: '一度に予約できるのは{n}件までです。それ以上はWhatsAppでお問い合わせください。',
+    limite_cadastro: 'オンライン予約は、既存のご予約を含めて1つのご登録につき4件までです。今回はまだ予約されていません。リストから削除するか、WhatsAppでお問い合わせください。',
+    ocupado: '選択した時間が埋まってしまったため、まだ1件も予約されていません。削除して別の時間をお選びください：',
+    conf_titulo: '{n}件のご予約が確定しました！',
+    conf_calendario: 'すべてカレンダーに追加',
+    conf_cancelado: 'キャンセル済み',
+    marcar_outro: '別の予約をする',
+  },
+  es: {
+    dica: '👨‍👩‍👧 ¿Quieres reservar más de un turno (familia u otros días)? Elige el primero y toca "Agregar otro turno". Confirmas todos juntos al final.',
+    adicionar: 'Agregar otro turno',
+    adicionado: '✅ ¡Turno agregado! Ahora elige el siguiente o confirma.',
+    lista_titulo: 'Tus turnos elegidos ({n})',
+    nao_confirmado: 'Aún no están reservados: toca confirmar para asegurarlos.',
+    este: 'Agregando ahora',
+    total: 'Total',
+    revisar: 'Confirmar {n} turno(s)',
+    confirmar_todos: 'Confirmar {n} turnos',
+    para: 'Para {nome}',
+    remover: 'Quitar este turno',
+    limite: 'Puedes reservar hasta {n} turnos a la vez. Para más, contáctanos por WhatsApp.',
+    limite_cadastro: 'Cada perfil puede tener hasta 4 turnos en línea, contando los que ya tenías. No se reservó ninguno ahora: quita alguno de la lista o contáctanos por WhatsApp.',
+    ocupado: 'Alguno de los turnos elegidos se acaba de ocupar, por eso no se reservó ninguno todavía. Quítalo y elige otro:',
+    conf_titulo: '¡{n} turnos confirmados!',
+    conf_calendario: 'Agregar todos al calendario',
+    conf_cancelado: 'Cancelado',
+    marcar_outro: 'Reservar otro turno',
+  },
+};
+
+// Mesmo limite de horários futuros por cadastro que o banco aplica
+// (trigger exigir_telefone_verificado).
+export const MAX_HORARIOS_POR_VEZ = 4;
+
+export const tVarios = (idioma, chave, vars = {}) => {
+  const texto = (TEXTOS[idioma] || TEXTOS['pt-BR'])[chave] || TEXTOS['pt-BR'][chave] || chave;
+  return texto.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
+};

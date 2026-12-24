@@ -4,6 +4,7 @@ import { supabase } from '../supabaseClient';
 import { obterTokenRecaptcha } from '../config/recaptcha';
 import PacotesAssinatura from '../components/PacotesAssinatura';
 import { coberturaPacote, tPacotes } from '../config/traducoesPacotes';
+import { tVarios, MAX_HORARIOS_POR_VEZ } from '../config/traducoesVariosHorarios';
 import {
   getSlotsLivresNoDia,
   paraMinutos,
@@ -146,16 +147,13 @@ const somarMinutos = (horaStr, minutos) => {
 
 // Gera um arquivo .ics (padrão universal de calendário) com um lembrete
 // (VALARM) embutido, para o cliente importar no calendário do celular.
-const gerarConteudoICS = ({ servico, profissional, dataStr, horaInicio, horaFim, lembreteMinutos }) => {
+const gerarEventoICS = ({ servico, profissional, dataStr, horaInicio, horaFim, lembreteMinutos }) => {
   const dtStart = `${dataStr.replace(/-/g, '')}T${horaInicio.replace(':', '')}00`;
   const dtEnd = `${dataStr.replace(/-/g, '')}T${horaFim.replace(':', '')}00`;
   const agora = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
   const uid = `${dataStr}-${horaInicio}-${Math.random().toString(36).slice(2)}@kaizenbarber`;
 
   return [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Kaizen Barber Shop//Agendamento//PT',
     'BEGIN:VEVENT',
     `UID:${uid}`,
     `DTSTAMP:${agora}`,
@@ -170,9 +168,17 @@ const gerarConteudoICS = ({ servico, profissional, dataStr, horaInicio, horaFim,
     `DESCRIPTION:Lembrete: seu horário na ${NOME_ESTABELECIMENTO} é em ${lembreteMinutos} minutos`,
     'END:VALARM',
     'END:VEVENT',
-    'END:VCALENDAR',
   ].join('\r\n');
 };
+
+// Um arquivo só com um ou mais agendamentos.
+const gerarConteudoICS = (eventos) => [
+  'BEGIN:VCALENDAR',
+  'VERSION:2.0',
+  'PRODID:-//Kaizen Barber Shop//Agendamento//PT',
+  ...eventos.map(gerarEventoICS),
+  'END:VCALENDAR',
+].join('\r\n');
 
 const baixarArquivoICS = (conteudo, nomeArquivo) => {
   const blob = new Blob([conteudo], { type: 'text/calendar;charset=utf-8' });
@@ -261,6 +267,16 @@ function ClientePublico() {
   // Nome de quem vai ser atendido, quando não é a própria pessoa do cadastro
   // (mãe marcando pro filho, tio pro sobrinho...). Vai nas observações.
   const [nomeAtendido, setNomeAtendido] = useState('');
+  // Horários já escolhidos e ainda não confirmados, quando a pessoa marca
+  // mais de um de uma vez (família, outros dias, outro profissional). São
+  // gravados todos juntos, com um único código de SMS.
+  const [carrinho, setCarrinho] = useState([]);
+  const [avisoAdicionado, setAvisoAdicionado] = useState(false);
+  const topoAgendarRef = useRef(null);
+  // Dados de quem acabou de agendar, para "Marcar outro horário" não pedir
+  // tudo de novo.
+  const ultimoContatoRef = useRef(null);
+  const tm = (chave, vars) => tVarios(idioma, chave, vars);
 
   const [dataSelecionada, setDataSelecionada] = useState(new Date());
   const [mesCalendario, setMesCalendario] = useState(() => {
@@ -957,8 +973,10 @@ function ClientePublico() {
       });
 
       setHorariosOcupados(ocupados);
+      return ocupados;
     } catch (error) {
       console.error('Erro ao buscar horários:', error);
+      return null;
     }
   };
 
@@ -969,7 +987,11 @@ function ClientePublico() {
     if (!prof) return [];
     const duracao = duracaoMinutos || 60;
     const dataStr = paraDataStr(data);
-    const intervalosOcupados = (horariosOcupados[prof.uuid] || []).filter(o => o.data === dataStr);
+    const intervalosOcupados = [
+      ...(horariosOcupados[prof.uuid] || []),
+      // o que a própria pessoa já escolheu e ainda vai confirmar
+      ...carrinho.filter(i => i.prof.uuid === prof.uuid).map(i => ({ data: i.data, ...intervaloDoItem(i) })),
+    ].filter(o => o.data === dataStr);
     const horarioAlmocoProf = horariosAlmoco[prof.uuid] || HORARIO_ALMOCO;
     const slots = getSlotsLivresNoDia(data, duracao, intervalosOcupados, horarioEstendido, horarioAlmocoProf, horariosSemanais[prof.uuid]);
 
@@ -983,63 +1005,77 @@ function ClientePublico() {
     return slots;
   };
 
-  // Promoção que se aplica ao horário/serviço atualmente escolhidos no
-  // formulário de agendamento (ou null, se nenhuma promoção ativa encaixa).
-  const promocaoDoAgendamentoAtual = () => {
-    if (!dadosAgendamento.servico || !dadosAgendamento.data || !dadosAgendamento.hora) return null;
-    const servico = servicos.find(s => s.nome === dadosAgendamento.servico);
-    if (!servico) return null;
-    return encontrarPromocaoAplicavel(promocoes, {
-      servicoId: servico.uuid,
-      dataStr: dadosAgendamento.data,
-      horaInicio: dadosAgendamento.hora,
-      duracaoMinutos: servico.duracaoMinutos,
+  const intervaloDoItem = (item) => {
+    const inicioMin = paraMinutos(item.hora);
+    return { inicioMin, fimMin: inicioMin + item.servico.duracaoMinutos };
+  };
+
+  const itensColidem = (a, b) => {
+    if (a.data !== b.data) return false;
+    const x = intervaloDoItem(a);
+    const y = intervaloDoItem(b);
+    return x.inicioMin < y.fimMin && x.fimMin > y.inicioMin;
+  };
+
+  // Horário aberto no formulário agora (ou null).
+  const itemAtual = () => {
+    if (!diaHorarioSelecionado || !servicoSelecionadoInfo || !dadosAgendamento.data || !dadosAgendamento.hora) return null;
+    return {
+      chave: 'atual',
+      prof: diaHorarioSelecionado.prof,
+      servico: servicoSelecionadoInfo,
+      data: dadosAgendamento.data,
+      hora: dadosAgendamento.hora,
+      nomeAtendido: nomeAtendido.trim(),
+      observacoes: observacoesCliente,
+      vale: valeAplicado,
+    };
+  };
+
+  const itensParaConfirmar = () => [...carrinho, itemAtual()].filter(Boolean);
+
+  // Preço de cada horário, na ordem em que vão ser gravados (a mesma em que
+  // os triggers do banco rodam): o desconto de 1ª visita vale só para um, e
+  // cada um consome as sessões do pacote.
+  //   precoBanco   = o que vai no insert (sem os 40%: quem confere o direito
+  //                  e aplica é o trigger trg_zz_desconto_primeira_visita)
+  //   precoExibido = o que o cliente vê
+  const avaliarItens = (itens) => {
+    const assinaturas = assinaturasPacote.map(a => ({ ...a, itens: (a.itens || []).map(i => ({ ...i })) }));
+    let primeiraVisitaLivre = descontoPrimeiraVisitaAtivo;
+    return itens.map(item => {
+      const { servico } = item;
+      const preco = servico.preco;
+      const promo = encontrarPromocaoAplicavel(promocoes, {
+        servicoId: servico.uuid,
+        dataStr: item.data,
+        horaInicio: item.hora,
+        duracaoMinutos: servico.duracaoMinutos,
+      });
+      const resultado = { ...item, promo, pacote: null, especial: false, primeiraVisita: false };
+      if (item.vale) {
+        const comVale = Math.max(0, preco - Number(item.vale.valor || 0));
+        return { ...resultado, precoBanco: comVale, precoExibido: comVale };
+      }
+      const pacote = item.nomeAtendido ? null : coberturaPacote(assinaturas, servico, item.data,
+        (id) => servicos.find(s => s.uuid === id)?.preco);
+      if (pacote) {
+        pacote.itensUsados.forEach(i => { i.usados = (i.usados || 0) + 1; });
+        return { ...resultado, pacote, precoBanco: pacote.preco, precoExibido: pacote.preco };
+      }
+      const especial = precosEspeciais[servico.uuid]?.preco;
+      let precoBanco = promo ? calcularPrecoComPromocao(preco, promo) : preco;
+      // Preço especial do grupo do cliente (o banco grava o mesmo valor no
+      // insert, trigger trg_preco_grupo).
+      if (especial != null) precoBanco = Math.min(precoBanco, especial);
+      precoBanco = Math.max(0, precoBanco);
+      let precoExibido = precoBanco;
+      if (primeiraVisitaLivre && precoPrimeiraVisita(preco) < precoBanco) {
+        precoExibido = precoPrimeiraVisita(preco);
+        primeiraVisitaLivre = false;
+      }
+      return { ...resultado, especial: especial != null, precoBanco, precoExibido, primeiraVisita: precoExibido < precoBanco };
     });
-  };
-
-  // Pacote por assinatura que cobre o serviço/data escolhidos (ou null).
-  const coberturaPacoteAtual = () => {
-    if (valeAplicado || !dadosAgendamento.servico || !dadosAgendamento.data) return null;
-    if (nomeAtendido.trim()) return null;
-    const servico = servicos.find(s => s.nome === dadosAgendamento.servico);
-    if (!servico) return null;
-    return coberturaPacote(assinaturasPacote, servico, dadosAgendamento.data,
-      (id) => servicos.find(s => s.uuid === id)?.preco);
-  };
-
-  const calcularPrecoFinal = () => {
-    if (!dadosAgendamento.servico) return 0;
-    const servico = servicos.find(s => s.nome === dadosAgendamento.servico);
-    if (!servico) return 0;
-    const preco = servico.preco;
-    if (valeAplicado) {
-      return Math.max(0, preco - Number(valeAplicado.valor || 0));
-    }
-    const pacote = coberturaPacoteAtual();
-    if (pacote) return pacote.preco;
-    const especial = precosEspeciais[servico.uuid]?.preco;
-    const promo = promocaoDoAgendamentoAtual();
-    if (promo) {
-      const comPromo = calcularPrecoComPromocao(preco, promo);
-      return especial != null ? Math.min(comPromo, especial) : comPromo;
-    }
-    // Preço especial do grupo do cliente (o banco grava o mesmo valor no
-    // insert, trigger trg_preco_grupo).
-    if (especial != null) return Math.max(0, Math.min(preco, especial));
-    // O desconto de 1ª visita do Cartão Fidelidade (40%) é aplicado pelo
-    // banco no insert (trigger trg_zz_desconto_primeira_visita); a tela de
-    // confirmação mostra o preço que o banco gravou.
-    return Math.max(0, preco);
-  };
-
-  // Preço que o cliente VÊ. No modo 1ª visita mostra o valor com desconto;
-  // pro banco continua indo calcularPrecoFinal() (sem os 40%), porque é o
-  // trigger que confere se a pessoa tem direito e aplica o desconto.
-  const calcularPrecoExibido = () => {
-    const base = calcularPrecoFinal();
-    if (valeAplicado || coberturaPacoteAtual()) return base;
-    if (!descontoPrimeiraVisitaAtivo || !servicoSelecionadoInfo) return base;
-    return Math.min(base, precoPrimeiraVisita(servicoSelecionadoInfo.preco));
   };
 
   const abrirAgendamentoParaServico = (servico) => {
@@ -1058,8 +1094,78 @@ function ClientePublico() {
       profissional: profissionalSelecionado.nome,
       hora
     });
+    setAvisoAdicionado(false);
     setModalAberto(true);
   };
+
+  const fecharModalAgendamento = () => {
+    setModalAberto(false);
+    voltarEtapaSmsParaForm();
+  };
+
+  // Limpa só o que é do horário (não os dados da pessoa).
+  const limparHorarioAtual = () => {
+    setDiaHorarioSelecionado(null);
+    setDadosAgendamento(d => ({ ...d, profissional: '', hora: '', data: '' }));
+    setNomeAtendido('');
+    setObservacoesCliente('');
+  };
+
+  const handleAdicionarOutroHorario = () => {
+    const item = itemAtual();
+    if (item) {
+      if (carrinho.length + 1 >= MAX_HORARIOS_POR_VEZ) {
+        alert('⚠️ ' + tm('limite', { n: MAX_HORARIOS_POR_VEZ }));
+        return;
+      }
+      if (!item.nomeAtendido && carrinho.some(i => itensColidem(i, item))) {
+        alert('⚠️ ' + t('alerta_mesmo_horario_outra_pessoa'));
+        return;
+      }
+      setCarrinho([...carrinho, { ...item, chave: `${item.prof.uuid}-${item.data}-${item.hora}` }]);
+      limparHorarioAtual();
+      setValeAplicado(null); // o vale foi junto com este horário
+      setAvisoAdicionado(true);
+    }
+    fecharModalAgendamento();
+    setTimeout(() => topoAgendarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
+
+  const handleRemoverDoCarrinho = (chave) => {
+    const restantes = carrinho.filter(i => i.chave !== chave);
+    setCarrinho(restantes);
+    setAvisoAdicionado(false);
+    if (restantes.length === 0 && !diaHorarioSelecionado) fecharModalAgendamento();
+  };
+
+  // Abre a confirmação só com os horários da lista.
+  const handleRevisarCarrinho = () => {
+    limparHorarioAtual();
+    setAvisoAdicionado(false);
+    setModalAberto(true);
+  };
+
+  const handleMarcarOutroHorario = () => {
+    setAgendamentoConfirmado(null);
+    setDadosAgendamento({ nome: '', email: '', telefone: '', dataNascimento: '', ...(ultimoContatoRef.current || {}), profissional: '', hora: '', servico: '', data: '' });
+    setAbaAtiva('agendar');
+    window.scrollTo(0, 0);
+  };
+
+  const textoDataHoraItem = (item) => `${new Date(`${item.data}T00:00:00`).toLocaleDateString(localeAtual, { weekday: 'short', day: '2-digit', month: '2-digit' })} · ${item.hora} - ${somarMinutos(item.hora, item.servico.duracaoMinutos)}`;
+
+  const renderLinhaCarrinho = (item) => (
+    <div key={item.chave} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '9px 0', borderBottom: '1px solid #404040' }}>
+      <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+        <p style={{ margin: 0, color: '#e8e8e8', fontWeight: 'bold', fontSize: '14px' }}>
+          {getNomeServico(item.servico, idioma)}{item.nomeAtendido ? ` · ${tm('para', { nome: item.nomeAtendido })}` : ''}
+        </p>
+        <p style={{ margin: '2px 0 0', color: '#bbb', fontSize: '12px' }}>📅 {textoDataHoraItem(item)} · 💈 {item.prof.nome}</p>
+      </div>
+      <span style={{ color: item.precoExibido < item.servico.preco ? '#4ade80' : '#d4af37', fontWeight: 'bold', fontSize: '14px', whiteSpace: 'nowrap' }}>{formatarPreco(item.precoExibido)}</span>
+      <button type="button" onClick={() => handleRemoverDoCarrinho(item.chave)} disabled={carregando} aria-label={tm('remover')} title={tm('remover')} style={{ background: 'transparent', border: 'none', color: '#f87171', fontSize: '16px', padding: '8px', cursor: 'pointer' }}>✕</button>
+    </div>
+  );
 
   // Contagem regressiva do botão "Reenviar código".
   useEffect(() => {
@@ -1183,7 +1289,8 @@ function ClientePublico() {
       return;
     }
 
-    if (!dadosAgendamento.servico) {
+    const itens = avaliarItens(itensParaConfirmar());
+    if (itens.length === 0) {
       alert('⚠️ ' + t('alerta_selecione_servico'));
       return;
     }
@@ -1271,45 +1378,35 @@ function ClientePublico() {
       // houve duplicado por engano, quando colide com um horário que essa
       // pessoa já tem, exige o nome de quem vai ser atendido. O limite de
       // horários por cadastro fica no banco (exigir_telefone_verificado).
-      const inicioNovoMin = paraMinutos(dadosAgendamento.hora);
-      const fimNovoMin = inicioNovoMin + duracaoSelecionada;
-
-      const { data: agendamentosDoDiaCliente, error: erroConflito } = await supabase
+      const datas = itens.map(i => i.data).sort();
+      const { data: agendamentosDoCliente, error: erroConflito } = await supabase
         .from('agendamentos')
         .select('data_hora, servico_id, duracao_minutos_manual')
         .eq('cliente_id', clienteId)
         .neq('status', 'CANCELADO')
-        .gte('data_hora', `${dadosAgendamento.data}T00:00:00`)
-        .lte('data_hora', `${dadosAgendamento.data}T23:59:59`);
+        .gte('data_hora', `${datas[0]}T00:00:00`)
+        .lte('data_hora', `${datas[datas.length - 1]}T23:59:59`);
 
       if (erroConflito) throw erroConflito;
 
-      const temConflito = (agendamentosDoDiaCliente || []).some(a => {
-        const horaExistente = a.data_hora.split('T')[1]?.substring(0, 5);
-        const inicioExistenteMin = paraMinutos(horaExistente);
-        const servicoExistente = servicos.find(s => s.uuid === a.servico_id);
-        const duracaoExistente = a.duracao_minutos_manual || (servicoExistente ? servicoExistente.duracaoMinutos : 60);
-        const fimExistenteMin = inicioExistenteMin + duracaoExistente;
-        return inicioNovoMin < fimExistenteMin && fimNovoMin > inicioExistenteMin;
+      const itemSemNome = itens.find((item, indice) => {
+        if (item.nomeAtendido) return false;
+        if (itens.slice(0, indice).some(anterior => itensColidem(anterior, item))) return true;
+        const novo = intervaloDoItem(item);
+        return (agendamentosDoCliente || []).some(a => {
+          const [dataExistente, horaCompleta] = a.data_hora.split('T');
+          if (dataExistente !== item.data) return false;
+          const inicioExistenteMin = paraMinutos(horaCompleta.substring(0, 5));
+          const servicoExistente = servicos.find(s => s.uuid === a.servico_id);
+          const duracaoExistente = a.duracao_minutos_manual || (servicoExistente ? servicoExistente.duracaoMinutos : 60);
+          return novo.inicioMin < inicioExistenteMin + duracaoExistente && novo.fimMin > inicioExistenteMin;
+        });
       });
 
-      if (temConflito && !nomeAtendido.trim()) {
-        alert('⚠️ ' + t('alerta_mesmo_horario_outra_pessoa'));
-        setCarregando(false);
+      if (itemSemNome) {
+        alert('⚠️ ' + (itens.length > 1 ? `${textoDataHoraItem(itemSemNome)}\n\n` : '') + t('alerta_mesmo_horario_outra_pessoa'));
         return;
       }
-
-      const profissionalUUID = diaHorarioSelecionado.prof.uuid;
-      const servicoSelecionado = servicos.find(s => s.nome === dadosAgendamento.servico);
-      const servicoUUID = servicoSelecionado.uuid;
-      const precoFinal = calcularPrecoFinal();
-      const promoAplicada = promocaoDoAgendamentoAtual();
-
-      const notas = [
-        nomeAtendido.trim() ? `Atendimento para: ${nomeAtendido.trim()}` : null,
-        promoAplicada ? `Promoção aplicada: ${promoAplicada.nome}` : null,
-        observacoesCliente ? `Observação do cliente: ${observacoesCliente}` : null,
-      ].filter(Boolean).join(' | ') || null;
 
       // Modo 1ª visita: cria o cartão fidelidade (com o cupom de 1ª visita)
       // antes do insert, pra o trigger do banco aplicar o desconto. Se a
@@ -1324,27 +1421,30 @@ function ClientePublico() {
         } catch { /* segue: o banco decide o preço final */ }
       }
 
-      const { data: novoAgendamento, error } = await supabase
+      // Todos num insert só: ou o banco aceita todos, ou nenhum é gravado
+      // (não fica metade da família marcada).
+      const { data: novosAgendamentos, error } = await supabase
         .from('agendamentos')
-        .insert([
-          {
-            cliente_id: clienteId,
-            profissional_id: profissionalUUID,
-            servico_id: servicoUUID,
-            data_hora: `${dadosAgendamento.data}T${dadosAgendamento.hora}:00`,
-            status: 'CONFIRMADO',
-            preco_final: precoFinal,
-            observacoes: notas,
-            token_verificacao: tokenVerificacao,
-            // Idioma da tela: a confirmação por WhatsApp/e-mail sai nele
-            idioma,
-            // De onde veio (anúncio do Meta etc.) — vazio se não veio de link marcado
-            ...dadosOrigemAnuncio(),
-            vale_presente_codigo: valeAplicado?.codigo || null
-          }
-        ])
-        .select('*') // '*' em vez da lista: não quebra se a migração do cartão fidelidade ainda não rodou
-        .single();
+        .insert(itens.map(item => ({
+          cliente_id: clienteId,
+          profissional_id: item.prof.uuid,
+          servico_id: item.servico.uuid,
+          data_hora: `${item.data}T${item.hora}:00`,
+          status: 'CONFIRMADO',
+          preco_final: item.precoBanco,
+          observacoes: [
+            item.nomeAtendido ? `Atendimento para: ${item.nomeAtendido}` : null,
+            item.promo ? `Promoção aplicada: ${item.promo.nome}` : null,
+            item.observacoes ? `Observação do cliente: ${item.observacoes}` : null,
+          ].filter(Boolean).join(' | ') || null,
+          token_verificacao: tokenVerificacao,
+          // Idioma da tela: a confirmação por WhatsApp/e-mail sai nele
+          idioma,
+          // De onde veio (anúncio do Meta etc.) — vazio se não veio de link marcado
+          ...dadosOrigemAnuncio(),
+          vale_presente_codigo: item.vale?.codigo || null
+        })))
+        .select('*'); // '*' em vez da lista: não quebra se a migração do cartão fidelidade ainda não rodou
 
       // Recusas da trava do banco (trigger exigir_telefone_verificado):
       // comprovante vencido/inválido -> pede um código novo; cliente
@@ -1357,7 +1457,10 @@ function ClientePublico() {
       const erroDoVale = erroValeDaMensagem(error?.message);
       if (erroDoVale) {
         alert('⚠️ ' + tv('erro_' + erroDoVale));
-        if (erroDoVale !== 'VALE_EXPIRADO') setValeAplicado(null);
+        if (erroDoVale !== 'VALE_EXPIRADO') {
+          setValeAplicado(null);
+          setCarrinho(carrinho.map(i => ({ ...i, vale: null })));
+        }
         return;
       }
       if (error?.message?.includes('FORA_HORARIO_PROFISSIONAL')) {
@@ -1371,49 +1474,77 @@ function ClientePublico() {
       // Limites por cadastro (contra robô/brincadeira) — ver migração
       // limite_agendamentos_publicos e limitar_agendamentos_sequenciais_anonimo.
       if (error?.message?.includes('LIMITE_AGENDAMENTOS_FUTUROS')) {
-        alert('⚠️ ' + t('alerta_limite_agendamentos_futuros'));
+        alert('⚠️ ' + (itens.length > 1 ? tm('limite_cadastro') : t('alerta_limite_agendamentos_futuros')));
         return;
       }
       if (error?.message?.includes('LIMITE_AGENDAMENTOS_DIA') || error?.message?.includes('MUITOS_AGENDAMENTOS_SEGUIDOS')) {
         alert('⚠️ ' + t('alerta_limite_agendamentos_dia'));
         return;
       }
+      // Alguém pegou o horário enquanto a pessoa escolhia.
+      if (error?.message?.includes('HORARIO_OCUPADO') || error?.message?.includes('HORARIO_BLOQUEADO')) {
+        const ocupados = await buscarHorariosOcupados();
+        const tomados = itens.filter(item => {
+          const novo = intervaloDoItem(item);
+          return (ocupados?.[item.prof.uuid] || []).some(o => o.data === item.data && novo.inicioMin < o.fimMin && novo.fimMin > o.inicioMin);
+        });
+        alert('⚠️ ' + tm('ocupado') + '\n\n' + tomados.map(i => `• ${textoDataHoraItem(i)} (${i.prof.nome})`).join('\n'));
+        return;
+      }
       if (error) throw error;
 
       await buscarHorariosOcupados();
 
-      // Guarda o id deste aparelho pra ele aparecer em "Meus Agendamentos"
-      // sem precisar buscar por e-mail/telefone depois.
-      if (novoAgendamento?.id) {
-        salvarIdAgendamentoLocal(novoAgendamento.id);
-        buscarAgendamentosDoDispositivo();
-      }
-
-      setAgendamentoConfirmado({
-        id: novoAgendamento?.id,
-        numero: Math.floor(Math.random() * 100000),
-        profissional: dadosAgendamento.profissional,
-        servico: dadosAgendamento.servico,
-        servicoExibicao: getNomeServico(servicoSelecionado, idioma),
-        dataStr: dadosAgendamento.data,
-        data: new Date(dadosAgendamento.data).toLocaleDateString(localeAtual),
-        hora: dadosAgendamento.hora,
-        horaFim: somarMinutos(dadosAgendamento.hora, duracaoSelecionada),
-        duracaoMinutos: duracaoSelecionada,
-        precoOriginal: servicoSelecionado.preco,
-        precoFinal: novoAgendamento?.preco_final ?? precoFinal,
-        desconto: Math.max(0, servicoSelecionado.preco - (novoAgendamento?.preco_final ?? precoFinal)),
-        descontoPrimeiraVisita: !!novoAgendamento?.desconto_primeira_visita,
-        primeiraVisitaNaoAplicada: descontoPrimeiraVisitaAtivo
-          && !novoAgendamento?.vale_presente_id
-          && !novoAgendamento?.desconto_primeira_visita
-          && (novoAgendamento?.preco_final ?? precoFinal) > precoPrimeiraVisita(servicoSelecionado.preco),
-        precoEspecialGrupo: novoAgendamento?.grupo_preco_id ? (precosEspeciais[servicoUUID]?.grupo || true) : null,
-        comVale: !!novoAgendamento?.vale_presente_id,
-        promocaoNome: promoAplicada ? promoAplicada.nome : null
+      const confirmados = itens.map(item => {
+        const gravado = (novosAgendamentos || []).find(a => a.profissional_id === item.prof.uuid
+          && String(a.data_hora).replace(' ', 'T').startsWith(`${item.data}T${item.hora}`));
+        const preco = item.servico.preco;
+        const precoGravado = gravado?.preco_final ?? item.precoBanco;
+        // Guarda o id deste aparelho pra ele aparecer em "Meus Agendamentos"
+        // sem precisar buscar por e-mail/telefone depois.
+        if (gravado?.id) salvarIdAgendamentoLocal(gravado.id);
+        return {
+          id: gravado?.id,
+          numero: Math.floor(Math.random() * 100000),
+          profissional: item.prof.nome,
+          servico: item.servico.nome,
+          servicoExibicao: getNomeServico(item.servico, idioma),
+          nomeAtendido: item.nomeAtendido,
+          observacoes: gravado?.observacoes || null,
+          dataStr: item.data,
+          data: new Date(`${item.data}T00:00:00`).toLocaleDateString(localeAtual),
+          hora: item.hora,
+          horaFim: somarMinutos(item.hora, item.servico.duracaoMinutos),
+          duracaoMinutos: item.servico.duracaoMinutos,
+          precoOriginal: preco,
+          precoFinal: precoGravado,
+          desconto: Math.max(0, preco - precoGravado),
+          descontoPrimeiraVisita: !!gravado?.desconto_primeira_visita,
+          primeiraVisitaNaoAplicada: item.primeiraVisita
+            && !gravado?.vale_presente_id
+            && !gravado?.desconto_primeira_visita
+            && precoGravado > precoPrimeiraVisita(preco),
+          precoEspecialGrupo: gravado?.grupo_preco_id ? (precosEspeciais[item.servico.uuid]?.grupo || true) : null,
+          comVale: !!gravado?.vale_presente_id,
+          promocaoNome: item.promo ? item.promo.nome : null
+        };
       });
+      buscarAgendamentosDoDispositivo();
 
-      if (novoAgendamento?.desconto_primeira_visita) desativarPrimeiraVisita();
+      setAgendamentoConfirmado({ ...confirmados[0], lista: confirmados });
+
+      if (confirmados.some(c => c.descontoPrimeiraVisita)) desativarPrimeiraVisita();
+
+      ultimoContatoRef.current = {
+        nome: dadosAgendamento.nome,
+        email: dadosAgendamento.email,
+        telefone: dadosAgendamento.telefone,
+        dataNascimento: dadosAgendamento.dataNascimento,
+      };
+      const usouVale = itens.some(i => i.vale);
+      setCarrinho([]);
+      setAvisoAdicionado(false);
+      window.scrollTo(0, 0);
 
       setPresencaConfirmada(false);
       setModalAberto(false);
@@ -1422,7 +1553,7 @@ function ClientePublico() {
       setObservacoesCliente('');
       setNomeAtendido('');
       setDiaHorarioSelecionado(null);
-      if (valeAplicado) {
+      if (usouVale) {
         setValeAplicado(null);
         try {
           const url = new URL(window.location.href);
@@ -1447,7 +1578,7 @@ function ClientePublico() {
       const { error } = await supabase
         .from('agendamentos')
         .update({ presenca_confirmada: true })
-        .eq('id', agendamentoConfirmado.id);
+        .in('id', agendamentoConfirmado.lista.filter(a => a.id && !a.cancelado).map(a => a.id));
       if (error) throw error;
       setPresencaConfirmada(true);
     } catch (error) {
@@ -1455,26 +1586,27 @@ function ClientePublico() {
     }
   };
 
-  const handleAdicionarAoCalendario = () => {
-    const conteudo = gerarConteudoICS({
-      servico: agendamentoConfirmado.servicoExibicao || agendamentoConfirmado.servico,
-      profissional: agendamentoConfirmado.profissional,
-      dataStr: agendamentoConfirmado.dataStr,
-      horaInicio: agendamentoConfirmado.hora,
-      horaFim: agendamentoConfirmado.horaFim,
+  const handleAdicionarAoCalendario = (lista = [agendamentoConfirmado]) => {
+    const conteudo = gerarConteudoICS(lista.map(a => ({
+      servico: a.servicoExibicao || a.servico,
+      profissional: a.profissional,
+      dataStr: a.dataStr,
+      horaInicio: a.hora,
+      horaFim: a.horaFim,
       lembreteMinutos,
-    });
+    })));
     baixarArquivoICS(conteudo, `agendamento-kaizen-${agendamentoConfirmado.dataStr}.ics`);
 
     // O lembrete do calendário do celular só funciona se a pessoa realmente
     // abrir o arquivo baixado — muito navegador de Android só salva sem abrir
     // nada. Por isso, além do .ics, guarda a escolha no agendamento pra
     // também mandar um e-mail de lembrete confiável, direto do servidor.
-    if (agendamentoConfirmado?.id) {
+    const ids = lista.map(a => a.id).filter(Boolean);
+    if (ids.length > 0) {
       supabase
         .from('agendamentos')
         .update({ lembrete_minutos_antes: lembreteMinutos })
-        .eq('id', agendamentoConfirmado.id)
+        .in('id', ids)
         .then(({ error }) => {
           if (error) console.error('Erro ao salvar preferência de lembrete:', error);
         });
@@ -1544,6 +1676,78 @@ function ClientePublico() {
     if (!podeAvancarMes) return;
     setMesCalendario(new Date(mesCalendario.getFullYear(), mesCalendario.getMonth() + 1, 1));
   };
+
+  // Preços dos horários da lista + o que está aberto no formulário.
+  const itensAvaliados = modalAberto ? avaliarItens(itensParaConfirmar()) : [];
+  const atualAvaliado = itensAvaliados.find(i => i.chave === 'atual') || null;
+
+  if (agendamentoConfirmado?.lista?.length > 1) {
+    const { lista } = agendamentoConfirmado;
+    const ativos = lista.filter(a => !a.cancelado);
+    const cancelarDaLista = async (item) => {
+      const ok = await handleCancelarAgendamento({ id: item.id, observacoes: item.observacoes });
+      if (ok) {
+        setAgendamentoConfirmado(atual => atual && ({
+          ...atual,
+          lista: atual.lista.map(a => (a.id === item.id ? { ...a, cancelado: true } : a)),
+        }));
+      }
+    };
+    const botaoSecundario = { width: '100%', padding: '13px', background: 'transparent', color: '#d4af37', border: '1px solid #d4af37', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', marginBottom: '12px' };
+    return (
+      <div style={{ background: '#1a1a1a', minHeight: '100vh', paddingBottom: '40px' }}>
+        <div style={{ background: '#166534', padding: '18px 20px', textAlign: 'center' }}>
+          <p style={{ color: '#fff', fontWeight: 'bold', fontSize: '17px', margin: 0 }}>✅ {tm('conf_titulo', { n: lista.length })}</p>
+          <p style={{ color: '#d1fae5', fontSize: '13px', margin: '6px 0 0 0' }}>📩 {t('conf_enviado_whatsapp')}</p>
+        </div>
+        <div style={{ maxWidth: '480px', margin: '24px auto', padding: '0 20px' }}>
+          {lista.map(item => {
+            const minutosRestantes = item.id ? (dataHoraJstParaUtcMs(`${item.dataStr}T${item.hora}:00`) - Date.now()) / 60000 : 0;
+            return (
+              <div key={item.id || `${item.dataStr}-${item.hora}-${item.profissional}`} style={{ background: '#2d2d2d', border: `1px solid ${item.cancelado ? '#404040' : '#d4af37'}`, borderRadius: '12px', padding: '16px', marginBottom: '12px', opacity: item.cancelado ? 0.55 : 1 }}>
+                <h2 style={{ color: '#d4af37', margin: '0 0 8px 0', fontSize: '17px' }}>
+                  {item.servicoExibicao}{item.nomeAtendido ? ` · ${tm('para', { nome: item.nomeAtendido })}` : ''}
+                </h2>
+                <div style={{ color: '#e8e8e8', fontSize: '14px', lineHeight: '1.8' }}>
+                  <p style={{ margin: 0 }}>💈 {item.profissional}</p>
+                  <p style={{ margin: 0 }}>📅 <strong>{item.data}</strong> · 🕐 <strong>{item.hora} - {item.horaFim}</strong></p>
+                  <p style={{ margin: 0 }}>
+                    💰 {item.desconto > 0 && <span style={{ textDecoration: 'line-through', color: '#999', marginRight: '6px' }}>{formatarPreco(item.precoOriginal)}</span>}
+                    <strong style={item.desconto > 0 ? { color: '#4ade80' } : undefined}>{formatarPreco(item.precoFinal)}</strong>
+                  </p>
+                </div>
+                {item.comVale && <p style={{ color: '#4ade80', fontSize: '12px', margin: '6px 0 0', fontWeight: 'bold' }}>{tv('conf_vale')}</p>}
+                {item.descontoPrimeiraVisita && <p style={{ color: '#4ade80', fontSize: '12px', margin: '6px 0 0', fontWeight: 'bold' }}>🎟️ {t('conf_desconto_primeira_visita')}</p>}
+                {item.primeiraVisitaNaoAplicada && <p style={{ color: '#fbbf24', fontSize: '12px', margin: '6px 0 0', lineHeight: 1.5 }}>ℹ️ {t('pv_conf_nao_aplicado')}</p>}
+                {item.cancelado ? (
+                  <p style={{ color: '#f87171', fontSize: '13px', margin: '8px 0 0', fontWeight: 'bold' }}>{tm('conf_cancelado')}</p>
+                ) : minutosRestantes >= LIMITE_CANCELAMENTO_MINUTOS && (
+                  <button onClick={() => cancelarDaLista(item)} disabled={cancelandoId === item.id} style={{ marginTop: '10px', padding: '8px 12px', background: 'transparent', color: '#f87171', border: '1px solid #f87171', borderRadius: '6px', fontSize: '13px', cursor: cancelandoId === item.id ? 'wait' : 'pointer' }}>
+                    🗑️ {t('conf_cancelar_agendamento')}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {ativos.length > 0 && (
+            <>
+              <p style={{ color: '#e8e8e8', textAlign: 'right', margin: '0 0 16px', fontSize: '16px' }}>
+                {tm('total')}: <strong style={{ color: '#d4af37' }}>{formatarPreco(ativos.reduce((soma, a) => soma + Number(a.precoFinal || 0), 0))}</strong>
+              </p>
+              <button onClick={() => handleAdicionarAoCalendario(ativos)} style={{ ...botaoSecundario, background: '#d4af37', color: '#1a1a1a' }}>📲 {tm('conf_calendario')}</button>
+              <button onClick={handleConfirmarPresenca} disabled={presencaConfirmada} style={{ ...botaoSecundario, background: presencaConfirmada ? '#166534' : 'transparent', color: presencaConfirmada ? '#fff' : '#4ade80', border: '1px solid #4ade80', cursor: presencaConfirmada ? 'default' : 'pointer' }}>
+                {presencaConfirmada ? `✓ ${t('conf_presenca_confirmada')}` : t('conf_confirmar_presenca')}
+              </button>
+            </>
+          )}
+          <button onClick={handleMarcarOutroHorario} style={botaoSecundario}>➕ {tm('marcar_outro')}</button>
+          <button onClick={() => { setAgendamentoConfirmado(null); setAbaAtiva('servicos'); }} style={{ ...botaoSecundario, color: '#999', border: '1px solid #404040', fontWeight: 'normal' }}>
+            {t('conf_voltar_site')}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (agendamentoConfirmado) {
     const horariosDisponiveisLembrete = OPCOES_LEMBRETE;
@@ -1642,7 +1846,7 @@ function ClientePublico() {
                 </button>
               ))}
             </div>
-            <button onClick={handleAdicionarAoCalendario} style={{ width: '100%', padding: '12px', background: '#d4af37', color: '#1a1a1a', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', marginBottom: '10px' }}>
+            <button onClick={() => handleAdicionarAoCalendario()} style={{ width: '100%', padding: '12px', background: '#d4af37', color: '#1a1a1a', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', marginBottom: '10px' }}>
               📲 {t('conf_add_calendario')}
             </button>
             <a
@@ -1712,6 +1916,12 @@ function ClientePublico() {
             </div>
           )}
 
+          <button
+            onClick={handleMarcarOutroHorario}
+            style={{ width: '100%', padding: '13px', background: 'transparent', color: '#d4af37', border: '1px solid #d4af37', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', marginBottom: '12px' }}
+          >
+            ➕ {tm('marcar_outro')}
+          </button>
           <button
             onClick={() => { setAgendamentoConfirmado(null); setAbaAtiva('servicos'); }}
             style={{ width: '100%', padding: '12px', background: 'transparent', color: '#999', border: '1px solid #404040', borderRadius: '6px', cursor: 'pointer' }}
@@ -2142,7 +2352,21 @@ function ClientePublico() {
               background: 'rgba(26, 26, 26, 0.55)',
               padding: '30px'
             }}>
-              <h2 style={{ color: '#d4af37', marginBottom: '20px' }}>📅 {t('agendar_titulo')}</h2>
+              <h2 ref={topoAgendarRef} style={{ color: '#d4af37', marginBottom: '20px', scrollMarginTop: '80px' }}>📅 {t('agendar_titulo')}</h2>
+
+              {carrinho.length === 0 ? (
+                <p style={{ maxWidth: '500px', margin: '0 auto 20px', color: '#e8e8e8', fontSize: '13px', lineHeight: 1.5, background: 'rgba(26, 26, 26, 0.75)', border: '1px solid #404040', borderRadius: '8px', padding: '10px 12px', boxSizing: 'border-box' }}>{tm('dica')}</p>
+              ) : (
+                <div style={{ maxWidth: '500px', margin: '0 auto 25px', background: 'rgba(26, 26, 26, 0.92)', border: '2px solid #d4af37', borderRadius: '10px', padding: '14px', boxSizing: 'border-box' }}>
+                  {avisoAdicionado && <p style={{ margin: '0 0 10px', color: '#4ade80', fontWeight: 'bold', fontSize: '14px' }}>{tm('adicionado')}</p>}
+                  <p style={{ margin: 0, color: '#d4af37', fontWeight: 'bold' }}>🗓️ {tm('lista_titulo', { n: carrinho.length })}</p>
+                  {avaliarItens(carrinho).map(renderLinhaCarrinho)}
+                  <p style={{ margin: '10px 0', color: '#fbbf24', fontSize: '12px' }}>{tm('nao_confirmado')}</p>
+                  <button type="button" onClick={handleRevisarCarrinho} style={{ width: '100%', background: '#d4af37', color: '#1a1a1a', border: 'none', padding: '12px', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '15px' }}>
+                    ✅ {tm('revisar', { n: carrinho.length })}
+                  </button>
+                </div>
+              )}
 
               <div style={{ maxWidth: '500px', margin: '0 auto 25px' }}>
                 <label style={{ color: '#d4af37', fontWeight: 'bold', display: 'block', marginBottom: '8px' }}>{t('agendar_servico_label')}</label>
@@ -2764,10 +2988,10 @@ function ClientePublico() {
       </footer>
 
       {/* Tela 3: modal de confirmação (bottom sheet) */}
-      {modalAberto && diaHorarioSelecionado && (
+      {modalAberto && (atualAvaliado || carrinho.length > 0) && (
         <div
           className="kaizen-modal-overlay"
-          onClick={() => { setModalAberto(false); voltarEtapaSmsParaForm(); }}
+          onClick={fecharModalAgendamento}
           style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}
         >
           <div
@@ -2788,6 +3012,18 @@ function ClientePublico() {
               <div style={{ width: '40px', height: '4px', borderRadius: '2px', background: '#555' }} />
             </div>
 
+            {carrinho.length > 0 && (
+              <div style={{ background: '#1a1a1a', border: '1px solid #404040', borderRadius: '8px', padding: '12px 14px', marginBottom: '15px' }}>
+                <p style={{ margin: 0, color: '#d4af37', fontWeight: 'bold', fontSize: '14px' }}>🗓️ {tm('lista_titulo', { n: carrinho.length })}</p>
+                {itensAvaliados.slice(0, carrinho.length).map(renderLinhaCarrinho)}
+                <p style={{ margin: '10px 0 0', color: '#e8e8e8', textAlign: 'right' }}>
+                  {tm('total')}: <strong style={{ color: '#d4af37' }}>{formatarPreco(itensAvaliados.reduce((soma, i) => soma + i.precoExibido, 0))}</strong>
+                </p>
+              </div>
+            )}
+
+            {atualAvaliado && (<>
+            {carrinho.length > 0 && <p style={{ margin: '0 0 8px', color: '#4ade80', fontWeight: 'bold', fontSize: '13px' }}>➕ {tm('este')}</p>}
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '15px' }}>
               <img src={diaHorarioSelecionado.prof.imagem} alt={diaHorarioSelecionado.prof.nome} style={{ width: '48px', height: '48px', borderRadius: '50%', objectFit: 'cover' }} />
               <div>
@@ -2797,51 +3033,52 @@ function ClientePublico() {
             </div>
 
             <div style={{ background: 'rgba(212, 175, 55, 0.08)', border: '1px solid #404040', borderRadius: '8px', padding: '14px', marginBottom: '15px' }}>
-              <p style={{ margin: '0 0 6px 0', color: '#e8e8e8', fontWeight: 'bold' }}>{servicoSelecionadoInfo ? getNomeServico(servicoSelecionadoInfo, idioma) : dadosAgendamento.servico}</p>
+              <p style={{ margin: '0 0 6px 0', color: '#e8e8e8', fontWeight: 'bold' }}>{getNomeServico(servicoSelecionadoInfo, idioma)}</p>
               <p style={{ margin: '0 0 6px 0', color: '#999', fontSize: '13px' }}>
                 📅 {diaHorarioSelecionado.data.toLocaleDateString(localeAtual)} · 🕐 {diaHorarioSelecionado.hora} - {somarMinutos(diaHorarioSelecionado.hora, duracaoSelecionada)} ({duracaoSelecionada} min)
               </p>
               <p style={{ margin: 0 }}>
-                {calcularPrecoExibido() < (servicoSelecionadoInfo?.preco || 0) ? (
+                {atualAvaliado.precoExibido < (servicoSelecionadoInfo.preco) ? (
                   <>
-                    <span style={{ textDecoration: 'line-through', color: '#999', marginRight: '8px' }}>{formatarPreco(servicoSelecionadoInfo?.preco || 0)}</span>
-                    <span style={{ color: '#4ade80', fontWeight: 'bold', fontSize: descontoPrimeiraVisitaAtivo ? '22px' : '18px' }}>{formatarPreco(calcularPrecoExibido())}</span>
+                    <span style={{ textDecoration: 'line-through', color: '#999', marginRight: '8px' }}>{formatarPreco(servicoSelecionadoInfo.preco)}</span>
+                    <span style={{ color: '#4ade80', fontWeight: 'bold', fontSize: atualAvaliado.primeiraVisita ? '22px' : '18px' }}>{formatarPreco(atualAvaliado.precoExibido)}</span>
                   </>
                 ) : (
-                  <span style={{ color: '#d4af37', fontWeight: 'bold', fontSize: '18px' }}>{formatarPreco(calcularPrecoExibido())}</span>
+                  <span style={{ color: '#d4af37', fontWeight: 'bold', fontSize: '18px' }}>{formatarPreco(atualAvaliado.precoExibido)}</span>
                 )}
               </p>
               {valeAplicado && (
                 <p style={{ margin: '6px 0 0 0', color: '#4ade80', fontSize: '12px', fontWeight: 'bold' }}>
-                  {descricaoValeAplicado()} · {calcularPrecoFinal() > 0 ? tv('reserva_diferenca', { valor: formatarPreco(calcularPrecoFinal()) }) : tv('reserva_coberto')}
+                  {descricaoValeAplicado()} · {atualAvaliado.precoBanco > 0 ? tv('reserva_diferenca', { valor: formatarPreco(atualAvaliado.precoBanco) }) : tv('reserva_coberto')}
                 </p>
               )}
-              {coberturaPacoteAtual() && (
+              {atualAvaliado.pacote && (
                 <p style={{ margin: '6px 0 0 0', color: '#4ade80', fontSize: '12px', fontWeight: 'bold' }}>
-                  {tPacotes(idioma, coberturaPacoteAtual().preco > 0 ? 'banner_reserva_dif' : 'banner_reserva', { nome: coberturaPacoteAtual().pacoteNome })}
+                  {tPacotes(idioma, atualAvaliado.pacote.preco > 0 ? 'banner_reserva_dif' : 'banner_reserva', { nome: atualAvaliado.pacote.pacoteNome })}
                 </p>
               )}
-              {!valeAplicado && !coberturaPacoteAtual() && servicoSelecionadoInfo && precosEspeciais[servicoSelecionadoInfo.uuid] && (
+              {!valeAplicado && !atualAvaliado.pacote && atualAvaliado.especial && (
                 <p style={{ margin: '6px 0 0 0', color: '#d4af37', fontSize: '12px', fontWeight: 'bold' }}>
                   💎 {t('preco_especial_tag')}
                 </p>
               )}
-              {!valeAplicado && !coberturaPacoteAtual() && promocaoDoAgendamentoAtual() && calcularPrecoExibido() === calcularPrecoFinal() && (
+              {!valeAplicado && !atualAvaliado.pacote && atualAvaliado.promo && atualAvaliado.precoExibido === atualAvaliado.precoBanco && (
                 <p style={{ margin: '6px 0 0 0', color: '#4ade80', fontSize: '12px', fontWeight: 'bold' }}>
-                  🏷️ {t('modal_promocao_aplicada', { nome: promocaoDoAgendamentoAtual().nome })}
+                  🏷️ {t('modal_promocao_aplicada', { nome: atualAvaliado.promo.nome })}
                 </p>
               )}
-              {descontoPrimeiraVisitaAtivo && calcularPrecoExibido() < calcularPrecoFinal() && (
+              {atualAvaliado.primeiraVisita && (
                 <div style={{ marginTop: '10px', background: 'rgba(22, 101, 52, 0.35)', border: '1px solid #4ade80', borderRadius: '6px', padding: '8px 10px' }}>
                   <p style={{ margin: 0, color: '#4ade80', fontSize: '13px', fontWeight: 'bold', lineHeight: 1.4 }}>
-                    {t('pv_modal_garantido', { pct: pctPrimeiraVisita, valor: formatarPreco(calcularPrecoExibido()) })}
+                    {t('pv_modal_garantido', { pct: pctPrimeiraVisita, valor: formatarPreco(atualAvaliado.precoExibido) })}
                   </p>
                   <p style={{ margin: '4px 0 0 0', color: '#aaa', fontSize: '11px' }}>{t('pv_regra')}</p>
                 </div>
               )}
             </div>
+            </>)}
 
-            {!valeAplicado && (
+            {atualAvaliado && !valeAplicado && (
               <div style={{ marginBottom: '12px' }}>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <input type="text" placeholder={tv('reserva_campo')} value={campoVale} onChange={(e) => setCampoVale(e.target.value)} style={{ flex: 1, minWidth: 0, padding: '10px', borderRadius: '4px', border: '1px dashed #d4af37', background: '#1a1a1a', color: '#e8e8e8', boxSizing: 'border-box', textTransform: 'uppercase' }} />
@@ -2872,6 +3109,7 @@ function ClientePublico() {
               {t('modal_data_nascimento_placeholder')}
             </label>
             <input type="date" value={dadosAgendamento.dataNascimento} onChange={(e) => setDadosAgendamento({...dadosAgendamento, dataNascimento: e.target.value})} style={{ width: '100%', padding: '10px', marginBottom: '15px', borderRadius: '4px', border: '1px solid #404040', background: '#1a1a1a', color: '#e8e8e8', boxSizing: 'border-box' }} />
+            {atualAvaliado && (<>
             <input
               type="text"
               placeholder={t('modal_nome_atendido_placeholder')}
@@ -2886,6 +3124,7 @@ function ClientePublico() {
               onChange={(e) => setObservacoesCliente(e.target.value)}
               style={{ width: '100%', padding: '10px', marginBottom: '15px', borderRadius: '4px', border: '1px solid #404040', background: '#1a1a1a', color: '#e8e8e8', boxSizing: 'border-box', minHeight: '60px' }}
             />
+            </>)}
 
             {etapaSms === 'codigo' ? (
               <div style={{ background: 'rgba(212, 175, 55, 0.1)', border: '1px solid #d4af37', borderRadius: '8px', padding: '14px' }}>
@@ -2931,11 +3170,18 @@ function ClientePublico() {
                 )}
               </div>
             ) : (
+              <>
+              {itensAvaliados.length < MAX_HORARIOS_POR_VEZ && (
+                <button type="button" onClick={handleAdicionarOutroHorario} disabled={carregando} style={{ width: '100%', background: 'transparent', color: '#d4af37', border: '1px dashed #d4af37', padding: '13px', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '15px', marginBottom: '10px' }}>
+                  ➕ {tm('adicionar')}
+                </button>
+              )}
               <button onClick={handleConfirmarAgendamento} disabled={carregando} style={{ width: '100%', background: '#d4af37', color: '#1a1a1a', border: 'none', padding: '14px', borderRadius: '6px', fontWeight: 'bold', cursor: carregando ? 'wait' : 'pointer', fontSize: '15px' }}>
-                {carregando ? `⏳ ${t('modal_agendando')}` : `✅ ${t('modal_confirmar')}`}
+                {carregando ? `⏳ ${t('modal_agendando')}` : `✅ ${itensAvaliados.length > 1 ? tm('confirmar_todos', { n: itensAvaliados.length }) : t('modal_confirmar')}`}
               </button>
+              </>
             )}
-            <button onClick={() => { setModalAberto(false); voltarEtapaSmsParaForm(); }} style={{ width: '100%', background: 'transparent', color: '#999', border: 'none', padding: '10px', marginTop: '6px', cursor: 'pointer' }}>
+            <button onClick={fecharModalAgendamento} style={{ width: '100%', background: 'transparent', color: '#999', border: 'none', padding: '10px', marginTop: '6px', cursor: 'pointer' }}>
               {t('modal_cancelar')}
             </button>
           </div>
